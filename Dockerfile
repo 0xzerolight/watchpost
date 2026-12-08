@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked \
  && cp /src/target/release/watchpost /usr/local/bin/watchpost
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # ca-certificates: the GitHub client speaks TLS. su-exec: the entrypoint starts
 # as root to fix bind-mount ownership, then drops to PUID:PGID. wget ships with
