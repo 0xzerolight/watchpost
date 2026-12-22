@@ -12,7 +12,7 @@ categories = ["web-programming::http-server", "command-line-utilities"]
 
 [dependencies]
 axum = "0.8"
-maud = { version = "0.27", features = ["axum"] }
+maud = { version = "0.28", features = ["axum"] }
 rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 reqwest = { version = "0.13", features = ["json", "rustls"], default-features = false }
 tokio = { version = "1", features = ["full"] }
