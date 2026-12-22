@@ -2,7 +2,7 @@
 //! every template needs, including the two that carry XSS-defence weight
 //! (`json_script`, `render_markdown`).
 
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 use serde::Serialize;
 
 use crate::csrf::{CSRF_HEADER, CsrfToken};
@@ -36,7 +36,7 @@ pub use ui::*;
 /// body without re-running the page's chart setup, and `historyCacheSize = 0`
 /// already forces a fresh request on back-nav — so boosting would buy nothing
 /// but a class of dead-canvas bugs.
-pub fn base(title: &str, nav: NavItem, csrf: &CsrfToken, inner: Markup) -> Markup {
+pub fn base(title: &str, nav: NavItem, csrf: &CsrfToken, inner: Html) -> Html {
     let hx_headers = serde_json::json!({ CSRF_HEADER: csrf.0 }).to_string();
 
     html! {
@@ -127,7 +127,7 @@ pub fn base(title: &str, nav: NavItem, csrf: &CsrfToken, inner: Markup) -> Marku
 /// The empty action button is a slot: most messages have nothing to offer, but
 /// an expired session has to be able to say "Reload". Shipping it hidden in the
 /// markup keeps the client filling in text rather than building elements.
-fn toast_region() -> Markup {
+fn toast_region() -> Html {
     html! {
         div id="wp-toast" class="wp-toast" role="alert" aria-live="assertive" hidden {
             span class="wp-toast-text" {}
@@ -146,7 +146,7 @@ fn toast_region() -> Markup {
 /// ([`announced`]), and app.js copies their text in here, where
 /// no swap reaches. It ships empty, so a page load announces nothing. Polite,
 /// unlike the toast's assertive alert, which is kept for failures.
-fn live_region() -> Markup {
+fn live_region() -> Html {
     html! {
         p id="wp-live" class="wp-visually-hidden" role="status" {}
     }
@@ -171,7 +171,7 @@ fn live_region() -> Markup {
 /// on "Confirm, dialog" and never reads what is about to be destroyed. Cancel
 /// comes first in the DOM so `showModal()`'s initial focus lands on the
 /// harmless button.
-fn confirm_dialog() -> Markup {
+fn confirm_dialog() -> Html {
     html! {
         dialog id="wp-confirm" aria-labelledby="wp-confirm-title"
             aria-describedby="wp-confirm-text" {
@@ -195,7 +195,7 @@ fn confirm_dialog() -> Markup {
 /// `</script><img onerror=...>` would otherwise break out of the block and
 /// inject markup. `<` is a valid JSON escape for `<`, so the payload still
 /// parses to the identical value client-side.
-pub fn json_script<T: Serialize>(id: &str, value: &T) -> Markup {
+pub fn json_script<T: Serialize>(id: &str, value: &T) -> Html {
     json_island(Some(id), None, value)
 }
 
@@ -203,16 +203,16 @@ pub fn json_script<T: Serialize>(id: &str, value: &T) -> Markup {
 /// payload per repeated element — a card grid has as many sparkline payloads as
 /// it has cards, and ids would have to be uniquified only for the client to
 /// throw them away. The client reads these as `canvas.spark`'s sibling.
-pub fn json_script_class<T: Serialize>(class: &str, value: &T) -> Markup {
+pub fn json_script_class<T: Serialize>(class: &str, value: &T) -> Html {
     json_island(None, Some(class), value)
 }
 
-fn json_island<T: Serialize>(id: Option<&str>, class: Option<&str>, value: &T) -> Markup {
+fn json_island<T: Serialize>(id: Option<&str>, class: Option<&str>, value: &T) -> Html {
     let json = serde_json::to_string(value)
         .unwrap_or_else(|_| "null".to_owned())
         .replace('<', "\\u003c");
     html! {
-        script type="application/json" id=[id] class=[class] { (PreEscaped(json)) }
+        script type="application/json" id=[id] class=[class] { (Html::from_already_escaped(json)) }
     }
 }
 
@@ -233,7 +233,7 @@ fn json_island<T: Serialize>(id: Option<&str>, class: Option<&str>, value: &T) -
 /// itself goes through [`signed`], so direction survives a monochrome screen;
 /// `Some(0)` is an observed "nothing moved" and `None` an em-dash "nobody
 /// looked", the same distinction every table here keeps.
-pub fn delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Markup {
+pub fn delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
     html! {
         span class="wp-kpi-delta" {
             @for ((period, _), value) in PERIODS.iter().zip(values) {
@@ -259,13 +259,13 @@ pub fn delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Markup {
 
 /// Render untrusted markdown to HTML.
 ///
-/// Two filters make the `PreEscaped` output safe. Raw HTML events are dropped
+/// Two filters make the unescaped output safe. Raw HTML events are dropped
 /// from the parser stream, so the output can only contain tags markdown itself
 /// generated (`<p>`, `<strong>`, `<a>`, …). And link/image destinations — the
 /// attribute values that land in `href`/`src` — are scheme-allowlisted:
 /// relative URLs plus `http`/`https`/`mailto` pass through, anything else
 /// (`javascript:`, `data:`, …) is replaced with an empty destination.
-pub fn render_markdown(src: &str) -> Markup {
+pub fn render_markdown(src: &str) -> Html {
     use pulldown_cmark::{Event, Options, Parser, Tag};
 
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
@@ -308,7 +308,7 @@ pub fn render_markdown(src: &str) -> Markup {
         });
     let mut out = String::with_capacity(src.len());
     pulldown_cmark::html::push_html(&mut out, events);
-    PreEscaped(out)
+    Html::from_already_escaped(out)
 }
 
 /// Allow a markdown link/image destination: relative URLs (no scheme) plus

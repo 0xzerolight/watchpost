@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use maud::Markup;
+use maud::Html;
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -40,7 +40,7 @@ pub async fn analytics_page(
     State(state): State<Arc<AppState>>,
     Query(params): Query<AnalyticsParams>,
     csrf: CsrfToken,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let selected = parse_days(params.days.as_deref());
     let page = state.db.call(move |c| load(c, selected)).await?;
 

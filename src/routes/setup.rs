@@ -17,7 +17,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use maud::{Markup, html};
+use maud::{Html, html};
 use tracing::warn;
 
 use crate::collector;
@@ -76,7 +76,7 @@ pub async fn setup_gate(State(state): State<Arc<AppState>>, req: Request, next: 
 }
 
 /// GET /setup — the form, plus what the token needs to be able to do.
-pub async fn setup_page(csrf: CsrfToken) -> Markup {
+pub async fn setup_page(csrf: CsrfToken) -> Html {
     render(&csrf)
 }
 
@@ -174,7 +174,7 @@ pub fn form_field(body: &str, key: &str) -> Option<String> {
 /// [`NavItem::Setup`] gives the shell the brand and no links: every link
 /// would only redirect back here. The subtitle names the second step, so the
 /// reader knows Save token is not the end of it.
-fn render(csrf: &CsrfToken) -> Markup {
+fn render(csrf: &CsrfToken) -> Html {
     base(
         "Setup",
         NavItem::Setup,
@@ -227,7 +227,7 @@ fn render(csrf: &CsrfToken) -> Markup {
 /// `hx-post` alone, the form submitted as a GET to `/setup` and put the token
 /// in the URL. As a POST it carries no CSRF header, so the middleware refuses
 /// it with the styled page and the token goes nowhere.
-fn token_form(error: Option<String>) -> Markup {
+fn token_form(error: Option<String>) -> Html {
     let invalid = error.is_some();
     html! {
         form id="setup-form"

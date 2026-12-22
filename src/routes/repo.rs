@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use maud::Markup;
+use maud::Html;
 use rusqlite::Connection;
 use serde::Deserialize;
 use url::Url;
@@ -69,7 +69,7 @@ pub async fn repo_page(
     Query(params): Query<RepoParams>,
     csrf: CsrfToken,
     headers: HeaderMap,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let selected = parse_days(params.days.as_deref());
     let refs_sort = Sort::parse(
         PopularKind::Referrers,

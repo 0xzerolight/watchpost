@@ -8,7 +8,7 @@
 //! the chart zooms to it, and the table's period columns swap to the figure that
 //! belongs to it.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use serde::Serialize;
 
 use crate::routes::html::index::{nothing_tracked, sync_failures_notice};
@@ -156,7 +156,7 @@ pub struct AnalyticsView<'a> {
 }
 
 /// The analytics body, for wrapping in [`super::base`].
-pub fn analytics_body(view: &AnalyticsView) -> Markup {
+pub fn analytics_body(view: &AnalyticsView) -> Html {
     let observed = view.payload.any_observed();
     html! {
         (page_header(
@@ -193,7 +193,7 @@ pub fn analytics_body(view: &AnalyticsView) -> Markup {
 /// to date (Stars, Downloads, Container pulls), so each period heading names
 /// its window and each level heading says "total". Bare words left a reader to
 /// guess that 1188 views was thirty days and 2487 downloads was all time.
-fn leaders_section(leaders: &[LeaderRow], days: i64) -> Markup {
+fn leaders_section(leaders: &[LeaderRow], days: i64) -> Html {
     let cols = Columns::of(leaders);
     html! {
         section {
@@ -266,7 +266,7 @@ impl Columns {
 }
 
 /// One period-scoped figure in its own cell. See [`period_spans`].
-fn period_cell(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool) -> Markup {
+fn period_cell(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool) -> Html {
     html! { td { (period_spans(values, days, with_sign)) } }
 }
 
@@ -280,7 +280,7 @@ fn period_cell(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool)
 /// — would multiply the page's payload by the number of repos in order to move
 /// one column. `updatePeriodValues` in assets/app.js is the entire client-side
 /// half: a `hidden` flip, no text written and nothing parsed.
-fn period_spans(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool) -> Markup {
+fn period_spans(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool) -> Html {
     html! {
         @for ((period, _), value) in PERIODS.iter().zip(values) {
             span data-period-value=(period) hidden[*period != days] {
@@ -303,7 +303,7 @@ fn period_spans(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool
 /// zero base, "All") has no span at all, so the cell never shows "0%" or a fall
 /// that did not happen. The hidden phrase gives a screenreader the comparison
 /// the colour and position give a sighted reader.
-fn views_change_spans(changes: &[Option<i64>; PERIOD_COUNT], days: i64) -> Markup {
+fn views_change_spans(changes: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
     html! {
         @for ((period, _), change) in PERIODS.iter().zip(changes) {
             @if let Some(pct) = change {
@@ -327,7 +327,7 @@ fn views_change_spans(changes: &[Option<i64>; PERIOD_COUNT], days: i64) -> Marku
 /// period change still writes no text. "All" reads "all time", the window
 /// that entry sums over. With JS off the selected period's scope is the
 /// visible one, as the figures are.
-fn period_scope(days: i64) -> Markup {
+fn period_scope(days: i64) -> Html {
     html! {
         @for (period, label) in PERIODS {
             span class="wp-th-scope wp-muted" data-period-value=(period) hidden[period != days] {
@@ -339,12 +339,12 @@ fn period_scope(days: i64) -> Markup {
 
 /// The level columns' counterpart to [`period_scope`]: a figure to date,
 /// whatever the period selector says.
-fn total_scope() -> Markup {
+fn total_scope() -> Html {
     html! { span class="wp-th-scope wp-muted" { "total" } }
 }
 
 /// A level, or an em dash for one that was never observed.
-fn level(value: Option<i64>) -> Markup {
+fn level(value: Option<i64>) -> Html {
     html! { @match value { Some(n) => (n), None => "—" } }
 }
 
@@ -362,7 +362,7 @@ fn level(value: Option<i64>) -> Markup {
 /// bucket cannot be re-cut into another zone. The heading names the window and
 /// a closing line says when the row cap cut it short, so the list never implies
 /// it is the whole fortnight.
-pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Markup {
+pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Html {
     // Runs of one date. The query returns rows newest day first, so each day
     // is one contiguous run and appears once.
     let days: Vec<&[RepoChange]> = changes.chunk_by(|a, b| a.date == b.date).collect();
@@ -413,7 +413,7 @@ pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Markup {
 /// survives a monochrome screen and a reader who cannot separate the two hues.
 /// The figure goes through [`signed`], the one formatter every signed number
 /// on these pages shares.
-fn delta_chip(metric: ChangeMetric, delta: i64) -> Markup {
+fn delta_chip(metric: ChangeMetric, delta: i64) -> Html {
     let (one, many) = metric.labels();
     let class = if delta > 0 {
         "wp-delta wp-delta-up"
@@ -429,7 +429,7 @@ fn delta_chip(metric: ChangeMetric, delta: i64) -> Markup {
     }
 }
 
-fn portfolio_section(view: &AnalyticsView) -> Markup {
+fn portfolio_section(view: &AnalyticsView) -> Html {
     html! {
         section {
             h2 { "Portfolio" }
@@ -453,7 +453,7 @@ fn portfolio_section(view: &AnalyticsView) -> Markup {
     }
 }
 
-fn totals_list(totals: &Totals, days: i64) -> Markup {
+fn totals_list(totals: &Totals, days: i64) -> Html {
     html! {
         ul class="wp-totals" {
             (total("Stars", totals.stars, &totals.stars_delta, days))
@@ -468,12 +468,7 @@ fn totals_list(totals: &Totals, days: i64) -> Markup {
 /// em dash rather than a zero, for the reason the dashboard cards do: the page
 /// must not claim a portfolio has no stars when watchpost simply has not
 /// looked yet.
-fn total(
-    label: &str,
-    value: Option<i64>,
-    deltas: &[Option<i64>; PERIOD_COUNT],
-    days: i64,
-) -> Markup {
+fn total(label: &str, value: Option<i64>, deltas: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
     html! {
         li {
             span class="wp-muted wp-small" { (label) }

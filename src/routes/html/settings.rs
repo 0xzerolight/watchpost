@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::ui::{
     Notice, Placement, announced, empty_state, error_glyph, field, future_timestamp, notice,
@@ -26,7 +26,7 @@ use crate::types::RepoRow;
 ///
 /// Only the last four characters are ever rendered. That is enough to tell two
 /// tokens apart when rotating one, and it is all the page has any use for.
-pub fn token_panel(slot: &GhSlot, msg: Option<(Notice, String)>) -> Markup {
+pub fn token_panel(slot: &GhSlot, msg: Option<(Notice, String)>) -> Html {
     html! {
         div id="token-panel" {
             @if let Some((kind, text)) = msg {
@@ -57,7 +57,7 @@ pub fn token_panel(slot: &GhSlot, msg: Option<(Notice, String)>) -> Markup {
 
 /// The field itself. Swaps the whole panel, so the notice and the new hint
 /// arrive together.
-fn token_form(label: &str) -> Markup {
+fn token_form(label: &str) -> Html {
     html! {
         // `method` and `action` are for a browser without JavaScript: with
         // `hx-post` alone the form submitted as a GET and put the token in the
@@ -101,7 +101,7 @@ fn token_form(label: &str) -> Markup {
 /// There is no "use the default" button, which [`schedule_panel`] needs: a
 /// `<select>` always carries a legal value, so there is no blank state to
 /// escape from and the default is simply the first option.
-pub fn landing_panel(selected: LandingPage, msg: Option<(Notice, String)>) -> Markup {
+pub fn landing_panel(selected: LandingPage, msg: Option<(Notice, String)>) -> Html {
     html! {
         div id="landing-panel" {
             @if let Some((kind, text)) = msg {
@@ -196,7 +196,7 @@ impl ScheduleView {
 /// exactly the reason [`token_panel`] gives: the next boot reads
 /// `WATCHPOST_CRON` again and overwrites whatever a browser saved, so offering
 /// the form would be offering a change that silently reverts.
-pub fn schedule_panel(view: &ScheduleView, tz: Tz) -> Markup {
+pub fn schedule_panel(view: &ScheduleView, tz: Tz) -> Html {
     html! {
         div id="schedule-panel" {
             @if let Some((kind, text)) = &view.msg {
@@ -224,7 +224,7 @@ pub fn schedule_panel(view: &ScheduleView, tz: Tz) -> Markup {
 
 /// The field itself. Swaps the whole panel, so the notice, the field and the
 /// new next-sync time arrive together.
-fn schedule_form(view: &ScheduleView) -> Markup {
+fn schedule_form(view: &ScheduleView) -> Html {
     let invalid = view.error.is_some();
     html! {
         // The save is the form's own request: htmx triggers a form on
@@ -295,7 +295,7 @@ fn schedule_form(view: &ScheduleView) -> Markup {
 /// The actions sit under the tables, where a reader who has just ticked the
 /// last row is. With no repos known there is nothing to save, so Refresh is
 /// the only action and the primary one.
-pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Markup)>, tz: Tz) -> Markup {
+pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> Html {
     let (tracked, untracked): (Vec<&RepoRow>, Vec<&RepoRow>) =
         repos.iter().partition(|repo| repo.tracked);
     html! {
@@ -371,7 +371,7 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Markup)>, tz: Tz) ->
 /// lets the cell wrap anywhere instead. The glyph and the fork/archived marks
 /// follow the name in the same cell. In a column of their own they were
 /// off-screen on a phone and a page-width from their repo on a desktop.
-fn picker_table(label: &str, rows: &[&RepoRow], tracked: bool, tz: Tz) -> Markup {
+fn picker_table(label: &str, rows: &[&RepoRow], tracked: bool, tz: Tz) -> Html {
     table_wrap(html! {
         table class="wp-picker" aria-label=(label) {
             thead {
@@ -421,7 +421,7 @@ fn picker_table(label: &str, rows: &[&RepoRow], tracked: bool, tz: Tz) -> Markup
 /// a plain button rather than a submitter, and its own attributes win over the
 /// ones it would otherwise inherit from the form. `primary` drops the
 /// secondary style for the empty picker, where it is the only action.
-fn refresh_button(primary: bool) -> Markup {
+fn refresh_button(primary: bool) -> Html {
     html! {
         button type="button" id="repos-refresh" class=[(!primary).then_some("secondary")]
             hx-post="/settings/discover"
@@ -448,7 +448,7 @@ pub fn save_notice(
     tracking: usize,
     next: Option<DateTime<Utc>>,
     tz: Tz,
-) -> Markup {
+) -> Html {
     html! {
         @if changed == 0 {
             "Saved — no changes."
@@ -475,7 +475,7 @@ pub fn save_notice(
 /// disables itself while a cycle runs, so a keyboard press used to drop focus
 /// to `<body>`. The shared focus fallback lands it here instead, and htmx keeps
 /// it across each poll because the id survives the swap.
-pub fn sync_status_fragment(status: &SyncStatus, tz: Tz) -> Markup {
+pub fn sync_status_fragment(status: &SyncStatus, tz: Tz) -> Html {
     html! {
         @match status {
             SyncStatus::Running { .. } => {
@@ -545,7 +545,7 @@ fn done_headline(
     tracked: u32,
     aborted: Option<CycleAbort>,
     tz: Tz,
-) -> Markup {
+) -> Html {
     let when = timestamp(Some(&finished.to_rfc3339()), tz);
     let attempted = ok as usize + failed;
     match aborted {
@@ -591,7 +591,7 @@ fn done_headline(
     }
 }
 
-fn sync_button(running: bool) -> Markup {
+fn sync_button(running: bool) -> Html {
     html! {
         div class="wp-actions" {
             // `disabled[running]` covers the state the last poll reported;
@@ -1251,7 +1251,7 @@ mod tests {
             repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC),
         ];
         let mut seen = 0;
-        for out in pages.map(Markup::into_string) {
+        for out in pages.map(Html::into_string) {
             for tag in form_tags(&out) {
                 seen += 1;
                 let hx = attr(tag, "hx-post").unwrap_or_else(|| panic!("no hx-post: {tag}"));
