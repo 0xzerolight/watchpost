@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::routes::html::{
     Notice, Placement, empty_state, error_glyph, future_timestamp, json_script_class, notice,
@@ -30,7 +30,7 @@ pub type Card = (RepoOverview, Vec<Option<i64>>);
 /// /analytics: the feed runs to twenty full-width rows, and above the cards it
 /// pushed the repos this page is named after off the first screen.
 /// `next_sync` is only read by cards still waiting for their first sync.
-pub fn index_body(cards: &[Card], next_sync: Option<DateTime<Utc>>, tz: Tz) -> Markup {
+pub fn index_body(cards: &[Card], next_sync: Option<DateTime<Utc>>, tz: Tz) -> Html {
     html! {
         (page_header("Repositories", None, None))
         @if cards.is_empty() {
@@ -55,7 +55,7 @@ pub fn index_body(cards: &[Card], next_sync: Option<DateTime<Utc>>, tz: Tz) -> M
 /// false until a repository is ticked: a new user read it as "wait", and
 /// waited an hour for nothing. The link lands on the picker itself
 /// (`#wp-repos`), which sits below the fold on a phone.
-pub fn nothing_tracked() -> Markup {
+pub fn nothing_tracked() -> Html {
     empty_state(
         "No repositories tracked yet — watchpost only collects the ones you pick.",
         Some(("/settings#wp-repos", "Pick repositories to track")),
@@ -80,7 +80,7 @@ pub fn awaiting_first_sync(repo: &RepoOverview) -> bool {
 /// not Error: `role="alert"` would interrupt a screenreader on every page load
 /// for a standing condition. The line carries only the count; each glyph's
 /// tooltip carries the stored category, never more.
-pub fn sync_failures_notice(failed: usize) -> Markup {
+pub fn sync_failures_notice(failed: usize) -> Html {
     let n = failed as i64;
     html! {
         @if n > 0 {
@@ -112,7 +112,7 @@ pub fn repo_card(
     spark: &[Option<i64>],
     next_sync: Option<DateTime<Utc>>,
     tz: Tz,
-) -> Markup {
+) -> Html {
     html! {
         article class="wp-card" {
             header class="wp-row" {
@@ -168,7 +168,7 @@ pub fn repo_card(
 /// card scales its own line, so +2 on 13 stars draws the same cliff as +18 on
 /// 103; the caption is what tells them apart. Left out when the window holds no
 /// reading, which [`growth`] reports as `None`: no "+0" for "nobody looked".
-fn spark_caption(spark: &[Option<i64>]) -> Markup {
+fn spark_caption(spark: &[Option<i64>]) -> Html {
     html! {
         @if let Some(n) = growth(spark) {
             p class="wp-card-caption wp-muted wp-small" {
@@ -181,7 +181,7 @@ fn spark_caption(spark: &[Option<i64>]) -> Markup {
 /// One labelled number. An unobserved counter shows an em dash rather than a
 /// zero — the dashboard must not claim a repo has no stars when watchpost
 /// simply has not looked yet.
-fn stat(label: &str, value: Option<i64>) -> Markup {
+fn stat(label: &str, value: Option<i64>) -> Html {
     html! {
         li {
             span class="wp-muted wp-small" { (label) }

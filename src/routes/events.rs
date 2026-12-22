@@ -29,7 +29,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::NaiveDate;
 use chrono_tz::Tz;
-use maud::Markup;
+use maud::Html;
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -164,7 +164,7 @@ pub async fn event_delete(
 pub async fn event_row_get(
     State(state): State<Arc<AppState>>,
     PathId((repo_id, event_id)): PathId<(i64, i64)>,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let data = state
         .db
         .call(move |conn| {
@@ -193,7 +193,7 @@ pub async fn event_row_get(
 pub async fn event_edit_form(
     State(state): State<Arc<AppState>>,
     PathId((repo_id, event_id)): PathId<(i64, i64)>,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let event = fetch(&state, repo_id, event_id).await?;
     Ok(event_form_row(repo_id, event_id, &EventDraft::from(&event)))
 }

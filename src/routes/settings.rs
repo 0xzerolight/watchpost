@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use maud::{Markup, html};
+use maud::{Html, html};
 use tracing::warn;
 
 use crate::collector;
@@ -44,7 +44,7 @@ pub async fn settings_page(
     State(state): State<Arc<AppState>>,
     csrf: CsrfToken,
     headers: HeaderMap,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let (repos, interval, landing_raw) = state
         .db
         .call(|c| {
@@ -113,7 +113,7 @@ pub async fn settings_page(
 pub async fn settings_discover(
     State(state): State<Arc<AppState>>,
     body: String,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let checked = checked_ids(&body);
     let tz = state.cfg.timezone;
 
@@ -189,9 +189,9 @@ fn picker_as_submitted(
     mut repos: Vec<RepoRow>,
     checked: &HashSet<i64>,
     kind: Notice,
-    text: Markup,
+    text: Html,
     tz: Tz,
-) -> Markup {
+) -> Html {
     for repo in &mut repos {
         repo.tracked = checked.contains(&repo.id);
     }
@@ -218,7 +218,7 @@ fn checked_ids(body: &str) -> HashSet<i64> {
 pub async fn settings_save(
     State(state): State<Arc<AppState>>,
     body: String,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let checked = checked_ids(&body);
 
     let (repos, changed, added) = state
@@ -253,7 +253,7 @@ pub async fn settings_save(
 /// differs. A rejected replacement changes nothing, which is what keeps a
 /// mistyped rotation from costing an install the credential it was working
 /// with.
-pub async fn settings_token(State(state): State<Arc<AppState>>, body: String) -> Markup {
+pub async fn settings_token(State(state): State<Arc<AppState>>, body: String) -> Html {
     let raw = setup::form_field(&body, "token").unwrap_or_default();
     let msg = match setup::apply_token(&state, &raw).await {
         Ok(()) => (Notice::Success, "Token saved.".to_owned()),
@@ -263,7 +263,7 @@ pub async fn settings_token(State(state): State<Arc<AppState>>, body: String) ->
 }
 
 /// The start page panel as the install currently stands.
-async fn landing_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>) -> Markup {
+async fn landing_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>) -> Html {
     landing_panel(landing::current(state).await, msg)
 }
 
@@ -275,7 +275,7 @@ async fn landing_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>)
 /// it is re-rendered rather than acted on, the way a schedule POST against an
 /// environment-owned schedule is. Nothing in the process holds this setting, so
 /// — unlike the interval — there is no running job to swap afterwards.
-pub async fn settings_landing(State(state): State<Arc<AppState>>, body: String) -> Markup {
+pub async fn settings_landing(State(state): State<Arc<AppState>>, body: String) -> Html {
     let submitted = setup::form_field(&body, "page").unwrap_or_default();
     let Some(page) = LandingPage::from_slug(submitted.trim()) else {
         warn!(page = submitted, "ignoring an unknown start page");
@@ -302,7 +302,7 @@ pub async fn settings_landing(State(state): State<Arc<AppState>>, body: String) 
 }
 
 /// The schedule panel as the install currently stands.
-async fn schedule_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>) -> Markup {
+async fn schedule_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>) -> Html {
     let resolved = schedule::current(state).await;
     let view = ScheduleView::current(&resolved, state.next_sync().await, msg);
     schedule_panel(&view, state.cfg.timezone)
@@ -319,7 +319,7 @@ async fn schedule_panel_now(state: &Arc<AppState>, msg: Option<(Notice, String)>
 /// A blank field is a reset to the default rather than a validation failure. A
 /// setting with no way back to the default is a trap, and "blank means the
 /// default" costs one branch where a second route would cost a second surface.
-pub async fn settings_schedule(State(state): State<Arc<AppState>>, body: String) -> Markup {
+pub async fn settings_schedule(State(state): State<Arc<AppState>>, body: String) -> Html {
     let submitted = setup::form_field(&body, "interval")
         .unwrap_or_default()
         .trim()
@@ -408,7 +408,7 @@ pub async fn settings_schedule(State(state): State<Arc<AppState>>, body: String)
 ///
 /// Either way the response is the same polling fragment, so the button is
 /// idempotent from the browser's side.
-pub async fn sync_start(State(state): State<Arc<AppState>>) -> Markup {
+pub async fn sync_start(State(state): State<Arc<AppState>>) -> Html {
     if let Some(claim) = claim_cycle(&state) {
         let spawned = Arc::clone(&state);
         tokio::spawn(async move {
@@ -424,7 +424,7 @@ pub async fn sync_start(State(state): State<Arc<AppState>>) -> Markup {
 }
 
 /// GET /sync/status — the fragment the polling trigger fetches.
-pub async fn sync_status(State(state): State<Arc<AppState>>) -> Markup {
+pub async fn sync_status(State(state): State<Arc<AppState>>) -> Html {
     sync_status_fragment(&current_status(&state), state.cfg.timezone)
 }
 

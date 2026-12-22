@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use maud::Markup;
+use maud::Html;
 
 use crate::csrf::CsrfToken;
 use crate::db::queries;
@@ -60,7 +60,7 @@ pub async fn root_redirect(State(state): State<Arc<AppState>>) -> Response {
 pub async fn index_page(
     State(state): State<Arc<AppState>>,
     csrf: CsrfToken,
-) -> Result<Markup, AppError> {
+) -> Result<Html, AppError> {
     let cards: Vec<Card> = state
         .db
         .call(|c| {

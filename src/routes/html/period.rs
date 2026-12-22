@@ -7,7 +7,7 @@
 //! never be offered that the parser then rejects" a property of this file rather
 //! than an agreement between two that can quietly drift apart.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 /// The `days` value meaning "all history", and the default period. Not a
 /// length — a handler turns it into a real window from the first observed day.
@@ -57,7 +57,7 @@ pub fn parse_days(raw: Option<&str>) -> i64 {
 /// `name="days"` stays because the option values *are* the allowlist above and a
 /// shared `?days=` URL still opens at that period — it just never gets submitted
 /// anywhere.
-pub fn period_select(selected: i64) -> Markup {
+pub fn period_select(selected: i64) -> Html {
     html! {
         div class="wp-field-inline" {
             label for="wp-period" { "Period" }

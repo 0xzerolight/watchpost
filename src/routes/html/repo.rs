@@ -14,7 +14,7 @@
 //! already has (see `setPeriod` in assets/app.js) rather than a round trip.
 
 use chrono_tz::Tz;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use serde::Serialize;
 
 use crate::routes::html::{
@@ -341,7 +341,7 @@ fn level_change(levels: &[Option<i64>], start: usize, end: usize) -> Option<i64>
 /// It is left out below [`IMPACT_MIN_RATE`] views a day before the event: a
 /// change from nothing has no ratio, and off one or two views a day a single
 /// visitor swings it by half or more, which is noise rather than news.
-fn impact_line(impact: &EventImpact) -> Markup {
+fn impact_line(impact: &EventImpact) -> Html {
     let before = impact.views_before.round() as i64;
     let after = impact.views_after.round() as i64;
     let percent = (before >= IMPACT_MIN_RATE)
@@ -630,7 +630,7 @@ impl RepoView<'_> {
 /// The crumb sits above the header as its own landmark. Inside the `hgroup`
 /// it would make the title a middle child, which Pico styles as a muted
 /// subtitle whenever there is no description after it.
-pub fn repo_body(view: &RepoView) -> Markup {
+pub fn repo_body(view: &RepoView) -> Html {
     let repo = view.repo;
     // `homepage` is set by the upstream repo owner on GitHub, so it is
     // untrusted: a `javascript:` value would survive maud's escaping as a
@@ -698,7 +698,7 @@ pub fn repo_body(view: &RepoView) -> Markup {
 /// `Content-Disposition` the routes send is only honoured by a real
 /// navigation. They also carry no period — the file is the whole history,
 /// which is the reason it exists.
-fn export_links(repo_id: i64) -> Markup {
+fn export_links(repo_id: i64) -> Html {
     html! {
         span class="wp-export wp-small wp-muted" {
             "Export "
@@ -720,7 +720,7 @@ fn export_links(repo_id: i64) -> Markup {
 /// period along. Previous and Next name their repo for a screenreader. On
 /// screen the arrow and the word are enough, because the name is one click
 /// away in the switcher.
-fn repo_nav(current: i64, repos: &[(i64, String)]) -> Markup {
+fn repo_nav(current: i64, repos: &[(i64, String)]) -> Html {
     if repos.len() < 2 {
         return html! {};
     }
@@ -782,7 +782,7 @@ fn repo_nav(current: i64, repos: &[(i64, String)]) -> Markup {
 /// With nothing observed there is no payload to zoom over, so the tiles, the
 /// panels, the island and the selector all go: `setPeriod` would bail on every
 /// change, and empty panes say less than one sentence does.
-fn charts_section(view: &RepoView) -> Markup {
+fn charts_section(view: &RepoView) -> Html {
     let selected = view.payload.days;
     html! {
         section {
@@ -809,7 +809,7 @@ fn charts_section(view: &RepoView) -> Markup {
 /// One tile per observed metric. Buttons, not links: a tile navigates
 /// nowhere; it presses, and the pressed tile is the one whose hero panel is
 /// showing.
-fn kpi_row(view: &RepoView, default_id: &str) -> Markup {
+fn kpi_row(view: &RepoView, default_id: &str) -> Html {
     let days = view.payload.days;
     let (labels, series) = (&view.payload.labels, &view.payload.series);
     html! {
@@ -850,7 +850,7 @@ fn kpi_tile(
     since: Option<&str>,
     days: i64,
     pressed: bool,
-) -> Markup {
+) -> Html {
     let (value, delta) = kpis.figures(canvas_id);
     // What the caption vouches for, per period: the delta on a level tile,
     // the value itself on a rate tile.
@@ -893,7 +893,7 @@ fn kpi_tile(
 /// caption is the series' first observed day, because "all" over a repo
 /// watched since February is not the same span as over one watched since
 /// last week.
-fn kpi_caption(figures: &[Option<i64>; PERIOD_COUNT], since: Option<&str>, days: i64) -> Markup {
+fn kpi_caption(figures: &[Option<i64>; PERIOD_COUNT], since: Option<&str>, days: i64) -> Html {
     html! {
         @for ((period, label), figure) in PERIODS.iter().zip(figures) {
             span data-period-value=(period) hidden[*period != days] class="wp-kpi-caption" {
@@ -913,7 +913,7 @@ fn kpi_caption(figures: &[Option<i64>; PERIOD_COUNT], since: Option<&str>, days:
 /// `selectKpi` flips which. The panel, not the canvas, carries the `hidden`:
 /// Chart.js sizes a canvas from its parent, and a hidden parent is one it
 /// re-measures on reveal.
-fn hero_charts(series: &ChartSeries, default_id: &str) -> Markup {
+fn hero_charts(series: &ChartSeries, default_id: &str) -> Html {
     html! {
         @for (title, canvas_id, observed) in series.cards() {
             @if observed {
@@ -940,7 +940,7 @@ fn hero_charts(series: &ChartSeries, default_id: &str) -> Markup {
 /// The `.wp-split` wrapper is the section's, outside both tables. A sort swaps
 /// a table's own `outerHTML`, so a wrapper inside the fragment would nest a
 /// fresh grid per click.
-fn popular_section(view: &RepoView) -> Markup {
+fn popular_section(view: &RepoView) -> Html {
     let since = first_observed(&view.payload.labels, &view.payload.series.views_count);
     html! {
         section {
@@ -969,7 +969,7 @@ fn popular_section(view: &RepoView) -> Markup {
 /// table carries `data-more` plus a toggle that ships `hidden`. The client
 /// collapses those rows and shows the toggle, so with JavaScript off the
 /// table is whole. A sort re-renders the hook along with the rows.
-pub fn popular_table(kind: PopularKind, rows: &[PopularItem], params: &PopularParams) -> Markup {
+pub fn popular_table(kind: PopularKind, rows: &[PopularItem], params: &PopularParams) -> Html {
     let (caption, name_label) = match kind {
         PopularKind::Referrers => ("Referrers", "Referrer"),
         PopularKind::Paths => ("Paths", "Path"),
@@ -1027,7 +1027,7 @@ pub fn popular_table(kind: PopularKind, rows: &[PopularItem], params: &PopularPa
 /// The cell also carries the row's share bar (see [`share_step`]). The class
 /// comes first, so the `title` and the text stay together for anyone reading
 /// the markup.
-fn name_cell(kind: PopularKind, row: &PopularItem, repo_name: &str, share: i64) -> Markup {
+fn name_cell(kind: PopularKind, row: &PopularItem, repo_name: &str, share: i64) -> Html {
     let bar = format!("wp-bar-cell wp-share-{share}");
     match kind {
         PopularKind::Referrers => html! { td class=(bar) { (row.name) } },
@@ -1096,7 +1096,7 @@ fn share_step(count: i64, largest: i64) -> i64 {
 /// nothing would hide. The client unhides it when it collapses the table, and
 /// swaps its label between the two `data-more-*` texts. `aria-expanded`
 /// starts true because, until the client acts, every row is showing.
-fn more_toggle(show: &str, hide: &str) -> Markup {
+fn more_toggle(show: &str, hide: &str) -> Html {
     html! {
         button type="button" class="secondary outline wp-more-toggle" data-more-toggle
             data-more-show=(show) data-more-hide=(hide) aria-expanded="true" hidden { (show) }
@@ -1138,7 +1138,7 @@ fn sort_th(
     label: &str,
     current: Sort,
     params: &PopularParams,
-) -> Markup {
+) -> Html {
     let url = params.sort_url(kind, key);
     let table = table_id(kind);
     let active = current.key == key;
@@ -1161,7 +1161,7 @@ fn sort_th(
                     (label)
                     svg class=(icon_class) viewBox="0 0 12 12"
                         aria-hidden="true" focusable="false" {
-                            (PreEscaped(path))
+                            (Html::from_already_escaped_const(path))
                         }
                 }
         }
@@ -1261,7 +1261,7 @@ pub struct EventsView<'a> {
 /// status inserted with the swap is not reliably heard, so the shell's
 /// persistent `#wp-live` region speaks it. The toast was the rejected
 /// alternative: it is an assertive alert, which is for failures.
-pub fn events_section(view: &EventsView) -> Markup {
+pub fn events_section(view: &EventsView) -> Html {
     let markers: Vec<EventMarker> = view.events.iter().map(EventMarker::from).collect();
     html! {
         // `tabindex="-1"` makes the section focusable without putting it in the
@@ -1298,7 +1298,7 @@ pub fn events_section(view: &EventsView) -> Markup {
 }
 
 /// The kind filter row: one chip per distinct kind, plus the implicit "all".
-fn kind_chips(kinds: &[String]) -> Markup {
+fn kind_chips(kinds: &[String]) -> Html {
     html! {
         div class="wp-row wp-gap-1" role="group" aria-label="Filter events by kind" {
             (kind_chip(None))
@@ -1322,7 +1322,7 @@ fn kind_chips(kinds: &[String]) -> Markup {
 /// `aria-pressed="true"` on every chip is the unfiltered state the page opens
 /// in. Rendering the real state server-side means the client has nothing to
 /// correct on load — an "off" default would flash before app.js turned it on.
-fn kind_chip(kind: Option<&str>) -> Markup {
+fn kind_chip(kind: Option<&str>) -> Html {
     let class = format!("wp-chip {}", kind_class(&kind.map(str::to_owned)));
     html! {
         button type="button" class=(class)
@@ -1366,7 +1366,7 @@ fn local_day(now: chrono::DateTime<chrono::Utc>, tz: Tz) -> String {
 /// and Kind on one line, Link and Notes full width. `field` emits label,
 /// control and message as siblings, and the control and its `small` must stay
 /// adjacent for Pico's error colouring.
-fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Markup {
+fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Html {
     let blank = EventDraft::default();
     let values = draft.unwrap_or(&blank);
     let errors = &values.errors;
@@ -1451,7 +1451,7 @@ fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Markup {
 /// Each row's impact line is worked out here from the series the view lends.
 /// The whole list goes in as well, because an event that shares a window with
 /// another says so instead of taking the credit alone.
-fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) -> Markup {
+fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) -> Html {
     let more = events.len() > SHOWN_ROWS;
     let older = events.len().saturating_sub(SHOWN_ROWS);
     html! {
@@ -1504,7 +1504,7 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
 ///
 /// `impact` is the "did it work" line under the title. It is muted, because
 /// it annotates the event rather than being one.
-pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&EventImpact>) -> Markup {
+pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&EventImpact>) -> Html {
     let base = format!("/repos/{repo_id}/events/{}", event.id);
     html! {
         tr id=(format!("event-row-{}", event.id)) data-kind=[event.kind.as_deref()]
@@ -1580,7 +1580,7 @@ pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&Event
 /// and "Delete" says nothing about which row each acts on once the reader
 /// reaches it by Tab. The visible label stays one word, because the row
 /// already shows the title and date beside it.
-fn row_context(event: &Event) -> Markup {
+fn row_context(event: &Event) -> Html {
     html! {
         span class="wp-visually-hidden" { " " (event.title) ", " (event.date) }
     }
@@ -1598,7 +1598,7 @@ fn row_context(event: &Event) -> Markup {
 /// with the submitted values and their messages (see `reject_update` in
 /// `routes::events`), and a rejected submission has no `Event` to point at —
 /// its whole problem is that it never became one.
-pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Markup {
+pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html {
     let base = format!("/repos/{repo_id}/events/{event_id}");
     let errors = &values.errors;
     // The column headers are not labels — they name the column, not the control

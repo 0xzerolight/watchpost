@@ -8,7 +8,7 @@
 
 use axum::http::StatusCode;
 use chrono_tz::Tz;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::csrf::CsrfToken;
 use crate::landing::LandingPage;
@@ -76,7 +76,7 @@ pub enum Notice {
 /// part of the title rather than as a stray paragraph. The title goes through
 /// [`slash_breaks`], so an `owner/repo` heading wraps after the owner on a
 /// phone instead of pushing the page wider.
-pub fn page_header(title: &str, subtitle: Option<Markup>, actions: Option<Markup>) -> Markup {
+pub fn page_header(title: &str, subtitle: Option<Html>, actions: Option<Html>) -> Html {
     html! {
         header class="wp-page-header" {
             hgroup {
@@ -100,7 +100,7 @@ pub fn page_header(title: &str, subtitle: Option<Markup>, actions: Option<Markup
 /// anywhere` alone would break it mid-name; the slash is where a reader
 /// expects the break. Markup rather than a string with a zero-width space, so
 /// a copied name pastes back exactly as it was.
-pub fn slash_breaks(text: &str) -> Markup {
+pub fn slash_breaks(text: &str) -> Html {
     html! {
         @for (i, part) in text.split('/').enumerate() {
             @if i > 0 { "/" wbr; }
@@ -113,7 +113,7 @@ pub fn slash_breaks(text: &str) -> Markup {
 ///
 /// `cta` is `(href, label)` — the link is the whole point of the state, so it
 /// gets its own class rather than being styled by position.
-pub fn empty_state(message: &str, cta: Option<(&str, &str)>) -> Markup {
+pub fn empty_state(message: &str, cta: Option<(&str, &str)>) -> Html {
     html! {
         div class="wp-empty" {
             p { (message) }
@@ -130,7 +130,7 @@ pub fn empty_state(message: &str, cta: Option<(&str, &str)>) -> Markup {
 /// which reads as a loading bug; this keeps the table's shape and says why it
 /// is empty. `colspan` must match the table's column count or the row will not
 /// line up with the header.
-pub fn empty_row(colspan: u8, message: &str) -> Markup {
+pub fn empty_row(colspan: u8, message: &str) -> Html {
     html! {
         tr class="wp-empty-row" {
             td colspan=(colspan) { (empty_state(message, None)) }
@@ -144,7 +144,7 @@ pub fn empty_row(colspan: u8, message: &str) -> Markup {
 /// `alert`, which screenreaders interrupt for, while success and info are the
 /// polite `status`. Getting that mapping wrong either shouts routine
 /// confirmations or silently swallows failures.
-pub fn notice(kind: Notice, body: Markup) -> Markup {
+pub fn notice(kind: Notice, body: Html) -> Html {
     let role = match kind {
         Notice::Error => "alert",
         Notice::Success | Notice::Info => "status",
@@ -163,7 +163,7 @@ pub fn notice(kind: Notice, body: Markup) -> Markup {
 /// its text, which some screenreaders announce and others skip, and the ones
 /// that announce it would then hear the live region say it again. So this
 /// carries `data-announce`, which app.js copies into the region, and no role.
-pub fn announced(kind: Notice, body: Markup) -> Markup {
+pub fn announced(kind: Notice, body: Html) -> Html {
     html! {
         p class=(notice_class(kind)) data-announce { (body) }
     }
@@ -190,7 +190,7 @@ fn notice_class(kind: Notice) -> &'static str {
 /// response has no business minting a token — a page rendered from a request
 /// that never reached a handler would otherwise carry a token whose cookie the
 /// response may not even set.
-pub fn error_page(status: StatusCode, headline: &str, detail: &str) -> Markup {
+pub fn error_page(status: StatusCode, headline: &str, detail: &str) -> Html {
     let tone = if status.is_server_error() {
         Notice::Error
     } else {
@@ -212,7 +212,7 @@ pub fn error_page(status: StatusCode, headline: &str, detail: &str) -> Markup {
 ///
 /// `overflow-auto` is pico's own utility class; `wp-table-wrap` is the hook for
 /// anything watchpost adds on top.
-pub fn table_wrap(table: Markup) -> Markup {
+pub fn table_wrap(table: Html) -> Html {
     html! {
         div class="overflow-auto wp-table-wrap" { (table) }
     }
@@ -223,7 +223,7 @@ pub fn table_wrap(table: Markup) -> Markup {
 /// htmx toggles `.htmx-indicator` visibility itself; the label is here because
 /// the element is otherwise empty and a spinner with no accessible name is
 /// invisible to a screenreader rather than merely decorative.
-pub fn spinner(id: &str) -> Markup {
+pub fn spinner(id: &str) -> Html {
     html! {
         span id=(id) class="htmx-indicator wp-spinner" aria-busy="true" aria-label="Loading" {}
     }
@@ -264,7 +264,7 @@ impl Placement {
 /// to a screenreader. Every caller goes through here, the leaderboard
 /// included, with only the [`Placement`] differing: a hand-rolled copy for
 /// one placement was rejected because it drifts out of step with this one.
-pub fn error_glyph(error: &str, placement: Placement) -> Markup {
+pub fn error_glyph(error: &str, placement: Placement) -> Html {
     html! {
         span class="wp-danger" data-tooltip=(error) data-placement=(placement.attr())
             tabindex="0" role="img" aria-label=(format!("Last sync failed: {error}")) { "⚠" }
@@ -282,7 +282,7 @@ pub fn error_glyph(error: &str, placement: Placement) -> Markup {
 /// that zone's abbreviation so the digits are never ambiguous. `datetime` stays
 /// the string as stored, because a machine reader wants the instant, not the
 /// operator's display preference.
-pub fn timestamp(at: Option<&str>, tz: Tz) -> Markup {
+pub fn timestamp(at: Option<&str>, tz: Tz) -> Html {
     let Some(at) = at else {
         return html! { "never" };
     };
@@ -336,7 +336,7 @@ pub fn signed(n: i64) -> String {
 /// recent days is short while an older row still says which year it belongs
 /// to. Anything that does not parse falls back to the stored string, visible
 /// rather than silently blank — the same contract [`timestamp`] keeps.
-pub fn date_stamp(date: &str) -> Markup {
+pub fn date_stamp(date: &str) -> Html {
     let Ok(day) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
         return html! { span class="wp-muted" { (date) } };
     };
@@ -408,7 +408,7 @@ pub fn countdown(at: chrono::DateTime<chrono::Utc>) -> String {
 /// The forward-looking sibling of [`timestamp`], and it keeps that function's
 /// contract — `title` is the instant in `tz` with the zone's abbreviation,
 /// `datetime` is the machine-readable instant.
-pub fn future_timestamp(at: Option<chrono::DateTime<chrono::Utc>>, tz: Tz) -> Markup {
+pub fn future_timestamp(at: Option<chrono::DateTime<chrono::Utc>>, tz: Tz) -> Html {
     let Some(at) = at else {
         return html! { "not scheduled" };
     };
@@ -429,24 +429,18 @@ pub fn future_timestamp(at: Option<chrono::DateTime<chrono::Utc>>, tz: Tz) -> Ma
 /// responsible for `aria-invalid="true"` plus
 /// `aria-describedby="{id}-error"` on the control it passes in: the control
 /// markup is opaque here, so this function cannot add attributes to it.
-pub fn field(id: &str, label: &str, error: Option<&str>, control: Markup) -> Markup {
+pub fn field(id: &str, label: &str, error: Option<&str>, control: Html) -> Html {
     field_inner(id, label, error, control, false)
 }
 
 /// [`field`] with the label present for screenreaders but not on screen, for
 /// controls whose purpose is obvious from context (a table's inline filter, a
 /// single-input search row).
-pub fn field_compact(id: &str, label: &str, error: Option<&str>, control: Markup) -> Markup {
+pub fn field_compact(id: &str, label: &str, error: Option<&str>, control: Html) -> Html {
     field_inner(id, label, error, control, true)
 }
 
-fn field_inner(
-    id: &str,
-    label: &str,
-    error: Option<&str>,
-    control: Markup,
-    compact: bool,
-) -> Markup {
+fn field_inner(id: &str, label: &str, error: Option<&str>, control: Html, compact: bool) -> Html {
     html! {
         label for=(id) class=[compact.then_some("wp-visually-hidden")] { (label) }
         (control)
