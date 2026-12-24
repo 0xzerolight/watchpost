@@ -145,6 +145,7 @@ Write-Host ''
 Write-Host '  Manage it with:'
 Write-Host "    cd $Dir; docker compose logs -f   # Follow the log"
 Write-Host "    cd $Dir; docker compose restart   # Restart"
+Write-Host "    cd $Dir; docker compose up -d     # Apply a change to .env"
 Write-Host "    cd $Dir; docker compose down      # Stop"
 Write-Host ''
 Write-Host '  Update:'
