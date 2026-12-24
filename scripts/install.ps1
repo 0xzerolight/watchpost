@@ -35,8 +35,7 @@ function Write-Fail  { param($m) Write-Host "[x] $m" -ForegroundColor Red }
 
 # --- Prerequisites ---
 # The exit code is the check, not the output: a missing `docker` raises, but a
-# Docker that is installed and simply not running exits non-zero with text on
-# stderr, and only $LASTEXITCODE tells those apart from success.
+# Docker without the Compose plugin only exits non-zero.
 try {
     $null = & docker compose version 2>&1
     if ($LASTEXITCODE -ne 0) { throw }
@@ -45,6 +44,21 @@ try {
     Write-Host ''
     Write-Host '  Install Docker Desktop: https://www.docker.com/products/docker-desktop/'
     Write-Host '  Make sure it is running, then re-run this script.'
+    exit 1
+}
+
+# `docker compose version` succeeds without a daemon; `docker info` does not.
+# 'Continue' because it can print warnings on stderr and still succeed, and
+# Windows PowerShell turns redirected stderr into an error under 'Stop'.
+$reachable = & {
+    $ErrorActionPreference = 'Continue'
+    docker info 2>&1 | Out-Null
+    $LASTEXITCODE -eq 0
+}
+if (-not $reachable) {
+    Write-Fail 'Docker is installed but not reachable.'
+    Write-Host ''
+    Write-Host '  Start Docker Desktop, wait until it is running, then re-run this script.'
     exit 1
 }
 

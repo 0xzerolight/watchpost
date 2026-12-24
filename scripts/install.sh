@@ -60,6 +60,14 @@ if ! command -v docker &>/dev/null || ! docker compose version &>/dev/null; then
     exit 1
 fi
 
+# `docker compose version` succeeds without a daemon; `docker info` does not.
+if ! docker info &>/dev/null; then
+    error "Docker is installed but not reachable."
+    echo ""
+    echo "  Start it, or add your user to the docker group, then re-run this script."
+    exit 1
+fi
+
 info "Docker found: $(docker compose version 2>/dev/null | head -1)"
 
 # --- Install directory ---
