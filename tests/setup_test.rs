@@ -307,8 +307,7 @@ async fn a_token_github_rejects_is_not_saved() {
 /// A rejected token used to answer with the whole page, which the form
 /// (`hx-target="this"`, `outerHTML`) swapped into itself: a second nav, a
 /// second heading and the field at the bottom, once more per attempt. The
-/// answer is the form alone, with the error tied to the field and the caret
-/// put back in it.
+/// answer is the form alone, with the error tied to the field.
 #[tokio::test]
 async fn a_rejected_token_answers_with_the_form_alone() {
     let server = mock_rate_limit(401, json!({"message": "Bad credentials"})).await;
@@ -329,7 +328,9 @@ async fn a_rejected_token_answers_with_the_form_alone() {
         body.contains(r#"aria-describedby="setup-token-error""#),
         "{body}"
     );
-    assert!(body.contains(" autofocus"), "{body}");
+    // htmx focuses `[autofocus]` in swapped content even while the reader is
+    // typing elsewhere; app.js goes by `aria-invalid`, and only if focus is lost.
+    assert!(!body.contains("autofocus"), "{body}");
     // The rejected value is never echoed back into the field.
     assert!(!body.contains("ghp_bad"), "{body}");
 }

@@ -95,10 +95,11 @@ pub struct TokenForm<'a> {
 /// as an empty field with nothing marking it.
 ///
 /// With an error, the notice is tied to the input (`aria-describedby`), the
-/// input says it is invalid, and `autofocus` puts the caret back in the field:
-/// htmx focuses an `[autofocus]` element in swapped content. A wrapper carries
-/// the notice's id because [`notice`] renders its own paragraph and takes no
-/// attributes.
+/// input says it is invalid, which is what `app.js` puts the caret back by. Not
+/// `autofocus`: htmx focuses that in swapped content wherever the reader is, so
+/// a late refusal took the caret out of the field they had moved on to. A
+/// wrapper carries the notice's id because [`notice`] renders its own paragraph
+/// and takes no attributes.
 ///
 /// `method` and `action` are for a browser running without JavaScript. With
 /// `hx-post` alone, the form submitted as a GET to the page it was on and put
@@ -132,7 +133,6 @@ pub fn token_form(form: &TokenForm, error: Option<&str>) -> Html {
                 placeholder="github_pat_… or ghp_…"
                 aria-invalid=[invalid.then_some("true")]
                 aria-describedby=[invalid.then_some(&error_id)]
-                autofocus[invalid]
                 required;
             div class="wp-actions" {
                 button type="submit" id="token-save" { (form.label) }
