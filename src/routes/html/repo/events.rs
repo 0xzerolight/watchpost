@@ -189,11 +189,8 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                     tr {
                         td colspan="4" {
                             (more_toggle(
-                                &format!(
-                                    "Show {older} older {}",
-                                    plural(older as i64, "event", "events")
-                                ),
-                                &format!("Show the newest {SHOWN_ROWS} only"),
+                                &format!("Show {older} more"),
+                                &closed_list_label(events),
                             ))
                         }
                     }
@@ -222,6 +219,25 @@ pub fn older_rows(events: &[Event]) -> Vec<bool> {
             *seen > SHOWN_ROWS
         })
         .collect()
+}
+
+/// The toggle's text while the list is open: what closing it leaves, which is
+/// two counts when the list holds both sources (see [`older_rows`]).
+fn closed_list_label(events: &[Event]) -> String {
+    let releases = events
+        .iter()
+        .filter(|event| event.source == EventSource::GitHub)
+        .count();
+    let typed = events.len() - releases;
+    if typed == 0 || releases == 0 {
+        return format!("Show the newest {SHOWN_ROWS} only");
+    }
+    let (typed, releases) = (typed.min(SHOWN_ROWS), releases.min(SHOWN_ROWS));
+    format!(
+        "Show the newest {typed} {} and {releases} {} only",
+        plural(typed as i64, "event", "events"),
+        plural(releases as i64, "release", "releases")
+    )
 }
 
 /// One event as a display row. Also served on its own by the cancel button,
@@ -754,7 +770,7 @@ mod tests {
         assert!(
             out.contains(concat!(
                 r#"<td colspan="4"><button type="button" class="secondary outline wp-more-toggle" data-more-toggle "#,
-                r#"data-more-show="Show 2 older events" data-more-hide="Show the newest 10 only""#
+                r#"data-more-show="Show 2 more" data-more-hide="Show the newest 10 only""#
             )),
             "out was {out}"
         );
@@ -796,7 +812,13 @@ mod tests {
         let out = events_section(&events_view(&events, &[])).into_string();
         assert_eq!(out.matches("wp-more-row").count(), 2, "out was {out}");
         assert!(!out[at(&out, "event-row-1\"")..].contains("wp-more-row"));
-        assert!(out.contains("Show 2 older events"), "out was {out}");
+        assert!(
+            out.contains(concat!(
+                r#"data-more-show="Show 2 more" "#,
+                r#"data-more-hide="Show the newest 10 events and 10 releases only""#
+            )),
+            "out was {out}"
+        );
     }
 
     #[test]
@@ -812,12 +834,12 @@ mod tests {
     }
 
     #[test]
-    fn one_older_event_is_singular() {
-        let events = numbered_events(11);
-        let out = events_section(&events_view(&events, &[])).into_string();
-        assert!(
-            out.contains(r#"data-more-show="Show 1 older event""#),
-            "out was {out}"
+    fn the_closed_list_counts_only_the_rows_it_has() {
+        let mut events = numbered_events(11);
+        events.push(from_github(1, "2026-08-01"));
+        assert_eq!(
+            closed_list_label(&events),
+            "Show the newest 10 events and 1 release only"
         );
     }
 }
