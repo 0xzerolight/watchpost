@@ -390,29 +390,25 @@ pub fn update_deltas_recent(conn: &Connection, window_days: u32) -> Result<(), D
 /// LAG-based delta computation (ghstats' `UPDATE ... FROM` pattern —
 /// substrate rule 3). The outer `UPDATE` rewrites the trailing
 /// `window_days`; the LAG CTE spans **twice** that, so the oldest row being
-/// updated still sees the predecessor it is a diff against. A row with no
-/// visible predecessor gets `delta = count` (baseline-from-zero), via the
-/// `COALESCE`.
+/// updated still sees the predecessor it is a diff against.
 ///
 /// Both bounds are load-bearing. Scoping the CTE to `window_days` too would
 /// give the first in-window row `LAG = NULL`, so its delta would become the
 /// *full* rolling count — a fake spike at the window edge every cycle. Not
-/// scoping it at all recomputes `LAG` over every row these tables have ever
-/// held, hourly, for a result the outer `WHERE` then throws away: cost that
-/// grows with history rather than with the window.
+/// scoping it at all sorts every row these tables have ever held for a result
+/// the outer `WHERE` then throws away. The bound saves the sort, not the read:
+/// SQLite still walks the whole `(repo_id, key, date)` index, which is cheap
+/// at the few rows a repo adds per day.
 ///
-/// Doubling is what makes the two bounds agree: a row at the outer window's
-/// edge keeps its predecessor as long as the gap between the two is at most
-/// `window_days`. While a key is getting traffic that gap is one cycle.
-///
-/// Any observation gap wider than `2 × window_days` drops the predecessor and
-/// the row restarts from baseline. A collector outage does that; so, routinely,
-/// does a long-tail key — GitHub only returns referrers and paths with traffic
-/// in the window, so a key that goes quiet for six weeks and comes back has no
-/// rows in between. `popular_dead_key_keeps_its_first_count_and_stops_there`
-/// models one with a 200-day gap. Baseline-from-zero is the more correct
-/// reading in both cases: `count` is GitHub's rolling 14-day total, so the two
-/// observations cover disjoint periods and the later count is all new traffic.
+/// The predecessor counts only when it is less than 14 days older. `count` is
+/// GitHub's rolling 14-day total, so two readings further apart cover disjoint
+/// periods and their difference describes nothing that happened: the later
+/// count is all new traffic, and the row takes it whole through the
+/// `COALESCE`, like a row with no predecessor. A collector outage leaves such
+/// a gap; so, routinely, does a long-tail key, because GitHub only returns
+/// referrers and paths with traffic in the window. Relying on the CTE's reach
+/// for this was the rejected alternative: it is measured from today, so one
+/// row's delta changed as the row aged.
 fn update_deltas_table(
     conn: &Connection,
     table: &str,
@@ -425,8 +421,10 @@ fn update_deltas_table(
              uniques_delta = COALESCE(lag_tbl.delta_uniques, lag_tbl.uniques)
          FROM (
              SELECT repo_id, date, {key} AS k, count, uniques,
-                    count - LAG(count) OVER w AS delta_count,
-                    uniques - LAG(uniques) OVER w AS delta_uniques
+                    CASE WHEN julianday(date) - julianday(LAG(date) OVER w) < 14
+                         THEN count - LAG(count) OVER w END AS delta_count,
+                    CASE WHEN julianday(date) - julianday(LAG(date) OVER w) < 14
+                         THEN uniques - LAG(uniques) OVER w END AS delta_uniques
              FROM {table}
              WHERE date >= date('now', ?1)
              WINDOW w AS (PARTITION BY repo_id, {key} ORDER BY date)
@@ -1883,12 +1881,12 @@ mod tests {
 
     #[test]
     fn deltas_scoped_to_window() {
-        // referrer rows at -30d and -5d; update_deltas_recent(21) touches
-        // only -5d.
+        // referrer rows at -25d and -15d; update_deltas_recent(21) touches
+        // only -15d.
         let c = test_conn();
         seed_repo(&c, 1);
-        let old = days_ago(30);
-        let recent = days_ago(5);
+        let old = days_ago(25);
+        let recent = days_ago(15);
         upsert_referrers(
             &c,
             1,
@@ -1976,95 +1974,25 @@ mod tests {
         assert_eq!(delta, 3);
     }
 
+    /// Two rolling 14-day counts at least 14 days apart share no traffic, so
+    /// the later one is all new. Both columns, because each has its own guard.
     #[test]
-    fn delta_lag_reaches_back_twice_the_window() {
-        // -30d is outside the 21-day update window but inside the LAG CTE's
-        // 42-day reach, so the -1d row is still a diff. This is the gap the
-        // doubled CTE window exists to cover.
+    fn a_delta_across_disjoint_windows_is_the_whole_count() {
         let c = test_conn();
         seed_repo(&c, 1);
-        let older = days_ago(30);
-        let recent = days_ago(1);
-        upsert_referrers(
-            &c,
-            1,
-            &older,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 100,
-                uniques: 10,
-            }],
-        )
-        .unwrap();
-        upsert_referrers(
-            &c,
-            1,
-            &recent,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 130,
-                uniques: 12,
-            }],
-        )
-        .unwrap();
+        seed_referrer(&c, &days_ago(28), "google", 100, 10);
+        seed_referrer(&c, &days_ago(14), "google", 130, 12); // 14 days on
+        seed_referrer(&c, &days_ago(1), "google", 135, 11); // 13 days on
         update_deltas_recent(&c, 21).unwrap();
-        let delta: i64 = c
-            .query_row(
-                "SELECT count_delta FROM repo_referrers WHERE date = ?1",
-                [&recent],
-                |r| r.get(0),
-            )
+        let deltas: Vec<(i64, i64)> = c
+            .prepare("SELECT count_delta, uniques_delta FROM repo_referrers ORDER BY date")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(delta, 30); // 130 - 100
-    }
-
-    #[test]
-    fn delta_beyond_twice_the_window_restarts_from_zero() {
-        // The predecessor at -50d is outside the CTE's 42-day reach, so the
-        // -1d row has no visible LAG and takes its full count as a fresh
-        // baseline. Documents the deliberate cost of bounding the recompute —
-        // a gap this wide is what a referrer that went quiet and came back
-        // looks like, GitHub having reported no rows for it in between.
-        let c = test_conn();
-        seed_repo(&c, 1);
-        let ancient = days_ago(50);
-        let recent = days_ago(1);
-        upsert_referrers(
-            &c,
-            1,
-            &ancient,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 100,
-                uniques: 10,
-            }],
-        )
-        .unwrap();
-        upsert_referrers(
-            &c,
-            1,
-            &recent,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 130,
-                uniques: 12,
-            }],
-        )
-        .unwrap();
-        update_deltas_recent(&c, 21).unwrap();
-        let (count_delta, uniques_delta): (i64, i64) = c
-            .query_row(
-                "SELECT count_delta, uniques_delta FROM repo_referrers WHERE date = ?1",
-                [&recent],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(count_delta, 130); // baseline-from-zero, not 130 - 100
-        assert_eq!(uniques_delta, 12);
+        // The first row is outside the update window and keeps its default.
+        assert_eq!(deltas, [(0, 0), (130, 12), (5, -1)]);
     }
 
     /// One referrer reading: GitHub's rolling 14-day `count` as of `date`.
