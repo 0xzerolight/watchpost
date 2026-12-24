@@ -242,6 +242,11 @@
   }
 }
 
+/* One line under a chart saying what its shape does not. */
+.wp-chart-note {
+  margin: var(--wp-space-2) 0 0;
+}
+
 /*
  * KPI tiles. The grid wraps like the card grid, one tile per metric.
  *

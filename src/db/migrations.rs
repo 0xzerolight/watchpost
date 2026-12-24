@@ -12,7 +12,9 @@ pub type Migration = fn(&rusqlite::Transaction) -> Result<(), DbError>;
 /// will not run it again. An upgrade runs every pending one and bumps
 /// `user_version` in a single transaction, and an older binary refuses the
 /// database from then on.
-pub const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5];
+pub const MIGRATIONS: &[Migration] = &[
+    migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5, migrate_v6,
+];
 
 /// Run all pending migrations against `conn`, bringing `PRAGMA user_version`
 /// up to `MIGRATIONS.len()`. All or nothing: see [`run_migrations`].
@@ -200,6 +202,40 @@ fn migrate_v5(tx: &rusqlite::Transaction) -> Result<(), DbError> {
     Ok(())
 }
 
+/// v6 — the days each repo's release list was read, empty lists included.
+///
+/// `release_assets` holds a row per listed asset, so a read that lists none
+/// left nothing behind and looked like a day nobody read: an observed zero
+/// stored as "not observed". A repo's last deleted release therefore stayed in
+/// its download total for good, and its first release had no previous reading
+/// to be newer than, so its first day could be taken for a baseline.
+///
+/// A row per read rather than a placeholder asset with a count of zero, which
+/// every reader of the asset rows and the JSON export would have had to know
+/// and skip. Backfilled from the days that do hold assets; an empty read made
+/// before this version left no trace to recover.
+///
+/// The three indexes dropped here served nothing. Two are prefixes of their
+/// own table's primary key, and every query on an event's kind also names the
+/// repo, which `idx_events_repo_date` serves. Not worth a one-way upgrade on
+/// their own, so they went with this one.
+fn migrate_v6(tx: &rusqlite::Transaction) -> Result<(), DbError> {
+    tx.execute_batch(
+        "CREATE TABLE release_readings (
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  PRIMARY KEY (repo_id, date));
+
+INSERT INTO release_readings (repo_id, date)
+  SELECT DISTINCT repo_id, date FROM release_assets;
+
+DROP INDEX idx_referrers_repo_date;
+DROP INDEX idx_paths_repo_date;
+DROP INDEX idx_events_kind;",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,13 +286,7 @@ mod tests {
             !names.iter().any(|n| n == "idx_repo_stats_date"),
             "the unused index survived: {names:?}"
         );
-        for wanted in [
-            "idx_referrers_repo_key_date",
-            "idx_paths_repo_key_date",
-            // Kept: the delta UPDATE still filters a date window per repo.
-            "idx_referrers_repo_date",
-            "idx_paths_repo_date",
-        ] {
+        for wanted in ["idx_referrers_repo_key_date", "idx_paths_repo_key_date"] {
             assert!(
                 names.iter().any(|n| n == wanted),
                 "{wanted} missing: {names:?}"
@@ -355,6 +385,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!((count, created_at), (11, None));
+    }
+
+    /// The days that hold assets are the only ones an older build left a trace
+    /// of, one reading each however many assets were listed.
+    #[test]
+    fn v6_records_the_days_a_v5_database_read_releases_on() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&mut c, &MIGRATIONS[..5]).unwrap();
+        c.execute_batch(
+            "INSERT INTO repos (id, name) VALUES (1, 'o/r'), (2, 'o/none');
+             INSERT INTO release_assets
+                 (repo_id, date, release_tag, asset_name, download_count, created_at)
+             VALUES (1, '2026-10-10', 'v1', 'a.bin', 11, '2026-10-01T10:00:00Z'),
+                    (1, '2026-10-10', 'v1', 'b.bin', 4, NULL),
+                    (1, '2026-10-12', 'v1', 'a.bin', 13, '2026-10-01T10:00:00Z');",
+        )
+        .unwrap();
+
+        migrate(&mut c).unwrap();
+
+        let days: Vec<(i64, String)> = c
+            .prepare("SELECT repo_id, date FROM release_readings ORDER BY date")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            days,
+            [(1, "2026-10-10".to_owned()), (1, "2026-10-12".to_owned())]
+        );
+        // The assets themselves are untouched.
+        let (rows, sum): (i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), SUM(download_count) FROM release_assets",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((rows, sum), (3, 28));
+        let names = index_names(&c);
+        for gone in [
+            "idx_referrers_repo_date",
+            "idx_paths_repo_date",
+            "idx_events_kind",
+        ] {
+            assert!(!names.iter().any(|n| n == gone), "{gone}: {names:?}");
+        }
     }
 
     #[test]
