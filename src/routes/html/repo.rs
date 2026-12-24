@@ -22,7 +22,7 @@ use crate::routes::html::{
     empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
     kind_class, period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
 };
-use crate::series::{growth, last_observed, per_period, sum_observed};
+use crate::series::{growth_per_period, last_observed, per_period, sum_observed};
 use crate::types::{Event, PopularItem, PopularKind, RepoOverview};
 use crate::urlcheck::validate_event_url;
 
@@ -188,7 +188,7 @@ impl KpiData {
             // Levels stand at the newest reading; growth of a carried-forward
             // level over a window is its period delta.
             stars_level: last_observed(&series.stars),
-            stars_growth: per_period(&series.stars, growth),
+            stars_growth: growth_per_period(&series.stars),
             // Rates sum over the window instead — "1.2K views in 30 days" —
             // and carry no second number: the sum already answers the period.
             views: per_period(&series.views_count, sum_observed),
@@ -196,7 +196,7 @@ impl KpiData {
             downloads_level: last_observed(&series.downloads_total),
             downloads_delta: per_period(downloads_gained, sum_observed),
             pulls_level: last_observed(&series.pulls_total),
-            pulls_delta: per_period(&series.pulls_total, growth),
+            pulls_delta: growth_per_period(&series.pulls_total),
         }
     }
 

@@ -115,11 +115,17 @@ and the figures are still correct with JavaScript off, which the chart above the
 star curve adds each tracked repo's carried-forward daily level. A repo watchpost had not started
 watching yet contributes nothing to the days before its first reading rather than a zero, so the
 curve on those days is the other repos alone; the day that repo is first read is a genuine step up
-in the total. The same rule makes the growth column honest: it measures from a repo's first
-*observed* value inside the window, not from the window's edge, so a repo first seen halfway
-through reports the movement between two real readings instead of its entire star count. The
-portfolio badges are the sum of those per-repo growth figures, so a repo's first reading steps the
-curve up without counting as growth, and a badge always equals its Growth column added up.
+in the total. The portfolio badges are the sum of the per-repo growth figures, so a repo's first
+reading steps the curve up without counting as growth, and a badge always equals its Growth column
+added up.
+
+**N days of growth hold N days of movement.** The growth of a level (stars, forks, open issues and
+PRs, container pulls) is its last value minus the last value before the window opened, so the
+window's first day counts like the others and the figure agrees with the Recent changes feed. When
+nothing was read before the window, the first value observed inside it is the base: not observed is
+not zero, and a repo first seen halfway through reports the movement between two real readings
+instead of its entire star count. "All" always starts from the first reading. Download growth is
+the sum of each day's gains instead, under the storage rules above.
 
 **Gaps mean "not observed".** If the app was down for a day, that day has no row, and rate metrics
 (views, clones) render as a gap rather than as zero — an honest hole beats an invented zero.

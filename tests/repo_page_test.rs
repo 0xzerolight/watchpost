@@ -440,6 +440,22 @@ async fn downloads_total_carries_the_newest_snapshot_across_gaps() {
     );
 }
 
+/// Seven days of growth hold seven days of movement: what a counter gained on
+/// the first of them is measured against the level before it.
+#[tokio::test]
+async fn a_tiles_growth_counts_the_first_day_of_the_window() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_pulls(ID_A, days_ago(20), 40).await;
+    h.seed_pulls(ID_A, days_ago(6), 140).await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    assert!(
+        body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+100</span>"#),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn downloads_total_carries_from_the_first_asset_observation() {
     let h = harness();

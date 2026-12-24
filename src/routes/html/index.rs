@@ -21,7 +21,9 @@ use crate::types::RepoOverview;
 /// card is exactly this long, gaps included.
 pub const SPARK_DAYS: u32 = 30;
 
-/// A card and the sparkline values behind it, in `repo_overview` order.
+/// A card and its dense star series, in `repo_overview` order: the
+/// [`SPARK_DAYS`] the sparkline draws, after the one day before them that the
+/// caption's growth is measured from.
 pub type Card = (RepoOverview, Vec<Option<i64>>);
 
 /// The dashboard body, for wrapping in [`super::base`].
@@ -40,8 +42,8 @@ pub fn index_body(cards: &[Card], next_sync: Option<DateTime<Utc>>, tz: Tz) -> H
                 cards.iter().filter(|(repo, _)| repo.last_error.is_some()).count(),
             ))
             div class="wp-cards" {
-                @for (repo, spark) in cards {
-                    (repo_card(repo, spark, next_sync, tz))
+                @for (repo, stars) in cards {
+                    (repo_card(repo, stars, next_sync, tz))
                 }
             }
         }
@@ -94,10 +96,10 @@ pub fn sync_failures_notice(failed: usize) -> Html {
     }
 }
 
-/// One repo card. `spark` is the dense star series from
+/// One repo card. `stars` is a [`Card`]'s series from
 /// [`crate::db::queries::dense_series`] — already carried forward, so the
-/// client can plot it directly and treat any remaining `null` as a genuine
-/// "not yet observed" gap.
+/// client can plot its last [`SPARK_DAYS`] directly and treat any remaining
+/// `null` as a genuine "not yet observed" gap.
 ///
 /// A repo nothing has been collected for yet gets one line instead of a blank
 /// sparkline over three dashes: when the first numbers arrive, as a countdown
@@ -109,10 +111,11 @@ pub fn sync_failures_notice(failed: usize) -> Html {
 /// and used to do nothing. The name breaks after the slash.
 pub fn repo_card(
     repo: &RepoOverview,
-    spark: &[Option<i64>],
+    stars: &[Option<i64>],
     next_sync: Option<DateTime<Utc>>,
     tz: Tz,
 ) -> Html {
+    let shown = stars.len().saturating_sub(SPARK_DAYS as usize);
     html! {
         article class="wp-card" {
             header class="wp-row" {
@@ -140,9 +143,9 @@ pub fn repo_card(
             } @else {
                 div class="wp-spark" {
                     canvas class="spark" {}
-                    (json_script_class("spark-data", &spark))
+                    (json_script_class("spark-data", &&stars[shown..]))
                 }
-                (spark_caption(spark))
+                (spark_caption(growth(stars, shown)))
                 ul class="wp-stats" {
                     (stat("Stars", repo.stars))
                     (stat("Forks", repo.forks))
@@ -164,13 +167,13 @@ pub fn repo_card(
 }
 
 /// What the sparkline shows, in words: how far the stars moved over its
-/// [`SPARK_DAYS`], from [`growth`] over the same series the line draws. Each
+/// [`SPARK_DAYS`], by [`growth`]. Each
 /// card scales its own line, so +2 on 13 stars draws the same cliff as +18 on
 /// 103; the caption is what tells them apart. Left out when the window holds no
 /// reading, which [`growth`] reports as `None`: no "+0" for "nobody looked".
-fn spark_caption(spark: &[Option<i64>]) -> Html {
+fn spark_caption(moved: Option<i64>) -> Html {
     html! {
-        @if let Some(n) = growth(spark) {
+        @if let Some(n) = moved {
             p class="wp-card-caption wp-muted wp-small" {
                 (signed(n)) " " (plural(n.abs(), "star", "stars")) " · " (SPARK_DAYS) " days"
             }
