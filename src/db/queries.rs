@@ -729,6 +729,33 @@ pub fn record_sync_err(
     Ok(())
 }
 
+/// Note on a repo why it was not synced when the failure was the cycle's and
+/// not its own: a rejected token, or GitHub out of reach.
+///
+/// Only `last_error` changes, so the dashboard still says the repo is behind.
+/// [`record_sync_err`]'s streak and backoff are deliberately left out: they
+/// would keep every repo waiting for hours after the token or the network was
+/// back, for a failure none of them caused.
+pub fn record_sync_aborted(conn: &Connection, repo_id: i64, err: &str) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE repos SET last_error = ?2 WHERE id = ?1",
+        params![repo_id, err],
+    )?;
+    Ok(())
+}
+
+/// Take every repo out of backoff, for a new token: whatever the old one was
+/// refused for may work now, and a repo left waiting would sit out up to a day.
+/// `last_error` stays until a sync replaces it, because it is still the last
+/// thing known about the repo.
+pub fn clear_backoff(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE repos SET error_streak = 0, backoff_until = NULL",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn mark_stars_synced(conn: &Connection, repo_id: i64) -> Result<(), DbError> {
     conn.execute(
         "UPDATE repos SET stars_synced = 1 WHERE id = ?1",

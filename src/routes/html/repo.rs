@@ -600,7 +600,8 @@ pub struct RepoView<'a> {
     /// dashboard, for the switcher and previous/next.
     pub repos: &'a [(i64, String)],
     /// This repo on GitHub. The handler builds it from the configured page
-    /// base, so the template never sees `Config`.
+    /// base, so the template never sees `Config`. `None` on a GitHub
+    /// Enterprise install, whose repositories have no github.com page.
     pub github_url: Option<&'a str>,
     pub popular: PopularParams<'a>,
     /// Display zone, for the new-event date default. The chart columns below

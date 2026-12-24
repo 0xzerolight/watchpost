@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono_tz::Tz;
 use url::Url;
@@ -13,6 +13,9 @@ const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_LOG: &str = "info";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+/// The API host whose repositories have a page under
+/// [`DEFAULT_GITHUB_PAGE_BASE`].
+const GITHUB_API_HOST: &str = "api.github.com";
 /// Where public package pages are scraped from (container pull counts).
 /// Constant on purpose: the page layout is GitHub.com's, so a GitHub
 /// Enterprise API base gets no equivalent here, and no env var reads it.
@@ -46,14 +49,75 @@ pub struct Config {
     pub port: u16,
     pub log_level: String,
     pub github_api_base: Url,
-    /// Base for scraping public package pages (container pull counts). Always
-    /// [`DEFAULT_GITHUB_PAGE_BASE`] in production; only tests point it at a
-    /// mock server.
-    pub github_page_base: Url,
+    /// Base for scraping public package pages (container pull counts) and for
+    /// the repo page's link. [`DEFAULT_GITHUB_PAGE_BASE`] when the API base is
+    /// GitHub.com's own; only tests point it at a mock server.
+    ///
+    /// `None` on any other API base, which is GitHub Enterprise. Falling back
+    /// to github.com there would send it the names of private repositories
+    /// every cycle, and store the pull count of whatever public repo happens
+    /// to share the name.
+    pub github_page_base: Option<Url>,
     /// Zone the UI formats instants in. Display only: collection, the stored
     /// day keys and the schedule are deliberately not affected, for the reason
     /// [`Config::cron_schedule`] gives.
     pub timezone: Tz,
+}
+
+/// Load the nearest `.env`, from the working directory upwards, into the
+/// environment. No file at all is the normal case and not an error.
+///
+/// The search is done here rather than by `dotenvy::dotenv`, which says neither
+/// which file it read nor where in it the parse failed, and a warning that
+/// names neither leaves the reader with nothing to fix.
+pub fn load_dotenv() -> Result<(), ConfigError> {
+    let found = env::current_dir().ok().and_then(|dir| {
+        dir.ancestors()
+            .map(|d| d.join(".env"))
+            .find(|p| p.is_file())
+    });
+    match found {
+        Some(path) => load_env_file(&path),
+        None => Ok(()),
+    }
+}
+
+/// Load `path`, keeping any variable the environment already sets.
+///
+/// `dotenvy` stops at the first line it cannot parse, so every setting after
+/// it is lost as well: that is what the error has to say. Its own text is
+/// never repeated, because it quotes the line, and the line can be the token.
+fn load_env_file(path: &Path) -> Result<(), ConfigError> {
+    use dotenvy::Error;
+
+    dotenvy::from_path(path).or_else(|e| match e {
+        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Error::Io(io) => Err(ConfigError::EnvFileUnread {
+            path: path.to_owned(),
+            kind: io.kind(),
+        }),
+        _ => Err(ConfigError::EnvFileLine {
+            path: path.to_owned(),
+            line: first_bad_line(&std::fs::read_to_string(path).unwrap_or_default()),
+        }),
+    })
+}
+
+/// The 1-based number of the line `dotenvy` stops at.
+///
+/// Its error carries an offset within the line but not which line it was. A
+/// quoted value can span lines, so parsing each line alone would blame the
+/// middle of a good one; the line after the longest prefix that still parses
+/// is the one that broke it. A byte order mark goes first, as `dotenvy` skips
+/// one when it loads a file but not when it reads the text it is given here.
+fn first_bad_line(text: &str) -> usize {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    (1..=lines.len())
+        .rev()
+        .find(|&n| dotenvy::from_read_iter(lines[..n].concat().as_bytes()).all(|item| item.is_ok()))
+        .unwrap_or(0)
+        + 1
 }
 
 const API_BASE_VAR: &str = "WATCHPOST_GITHUB_API_BASE";
@@ -61,47 +125,44 @@ const TZ_VAR: &str = "WATCHPOST_TZ";
 
 impl Config {
     pub fn from_env() -> Result<Config, ConfigError> {
-        // Trimmed, then required to be non-empty: a token set to "" or to a
-        // stray newline (a secrets file, a quoted .env line) is not a token,
-        // and letting it through only moves the failure to the first 401.
         // Absent is not an error — it is the install that has not been set up
         // yet, and the setup page is where it goes.
-        let github_token = env::var("WATCHPOST_GITHUB_TOKEN")
-            .map(|t| t.trim().to_string())
-            .ok()
-            .filter(|t| !t.is_empty());
+        let github_token = var("WATCHPOST_GITHUB_TOKEN");
 
-        let cron_schedule = env::var("WATCHPOST_CRON").ok();
+        let cron_schedule = var("WATCHPOST_CRON");
 
-        let db_path = env::var("WATCHPOST_DB_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(DEFAULT_DB_PATH));
+        let db_path =
+            var("WATCHPOST_DB_PATH").map_or_else(|| PathBuf::from(DEFAULT_DB_PATH), PathBuf::from);
 
-        let host = env::var("WATCHPOST_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
+        let host = var("WATCHPOST_HOST").unwrap_or_else(|| DEFAULT_HOST.to_string());
 
-        let port = match env::var("WATCHPOST_PORT") {
-            Ok(raw) => raw.parse::<u16>().map_err(|e| ConfigError::BadValue {
+        let port = match var("WATCHPOST_PORT") {
+            Some(raw) => raw.parse::<u16>().map_err(|e| ConfigError::BadValue {
                 var: "WATCHPOST_PORT".to_string(),
                 msg: e.to_string(),
             })?,
-            Err(_) => DEFAULT_PORT,
+            None => DEFAULT_PORT,
         };
 
-        let log_level = env::var("WATCHPOST_LOG").unwrap_or_else(|_| DEFAULT_LOG.to_string());
+        let log_level = var("WATCHPOST_LOG").unwrap_or_else(|| DEFAULT_LOG.to_string());
 
         let github_api_base = parse_api_base(
-            &env::var(API_BASE_VAR).unwrap_or_else(|_| DEFAULT_GITHUB_API_BASE.to_string()),
+            &var(API_BASE_VAR).unwrap_or_else(|| DEFAULT_GITHUB_API_BASE.to_string()),
         )?;
 
         // Same normalization as the API base so `Url::join` behaves; the
         // input is a constant, so the error path cannot fire.
-        let github_page_base = parse_api_base(DEFAULT_GITHUB_PAGE_BASE)?;
+        let github_page_base = if github_api_base.host_str() == Some(GITHUB_API_HOST) {
+            Some(parse_api_base(DEFAULT_GITHUB_PAGE_BASE)?)
+        } else {
+            None
+        };
 
         // Fatal rather than a fallback, unlike WATCHPOST_CRON: a cron typo is
         // visible as "collection never ran", but a timezone typo silently
         // renders UTC — indistinguishable from the setting working.
-        let timezone = env::var(TZ_VAR)
-            .unwrap_or_else(|_| DEFAULT_TZ.to_string())
+        let timezone = var(TZ_VAR)
+            .unwrap_or_else(|| DEFAULT_TZ.to_string())
             .parse::<Tz>()
             .map_err(|e| ConfigError::BadValue {
                 var: TZ_VAR.to_string(),
@@ -138,6 +199,21 @@ impl Config {
             self.timezone.name()
         )
     }
+}
+
+/// One setting from the environment, trimmed, with a blank one read as unset.
+///
+/// Blank is what `VAR=` in a `.env` file, an empty secrets file or a compose
+/// default that expands to nothing leaves behind, and none of those is a
+/// choice. Taking it literally does real harm: SQLite opens an empty path as a
+/// private temporary database that vanishes on exit, a blank cron expression
+/// claims the schedule from the settings page, and a blank token only moves
+/// the failure to the first 401.
+fn var(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Where the token in use came from.
@@ -204,6 +280,78 @@ fn parse_api_base(raw: &str) -> Result<Url, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every assignment `.env.example` suggests, with its comment mark removed.
+    fn example_assignments() -> String {
+        include_str!("../.env.example")
+            .lines()
+            .map(|line| line.trim_start_matches('#'))
+            .filter(|line| line.starts_with("WATCHPOST_") || line.starts_with('P'))
+            .filter(|line| line.contains('='))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    /// The unquoted cron example broke its own file: uncommenting it lost every
+    /// setting below it.
+    #[test]
+    fn every_line_the_example_env_file_suggests_parses() {
+        let text = example_assignments();
+        let parsed: Vec<(String, String)> = dotenvy::from_read_iter(text.as_bytes())
+            .collect::<Result<_, _>>()
+            .expect("an example line does not parse");
+
+        assert_eq!(parsed.len(), text.lines().count(), "{text}");
+        assert!(
+            parsed.contains(&("WATCHPOST_CRON".to_owned(), DEFAULT_CRON.to_owned())),
+            "{parsed:?}"
+        );
+    }
+
+    /// Runs `load_env_file` over `text` with the variables it may set scoped
+    /// to the call, and returns what `WATCHPOST_TZ` ended up as.
+    fn load(text: &str) -> (Result<(), ConfigError>, Option<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, text).unwrap();
+        temp_env::with_vars_unset(["WATCHPOST_GITHUB_TOKEN", "WATCHPOST_CRON", TZ_VAR], || {
+            (load_env_file(&path), var(TZ_VAR))
+        })
+    }
+
+    #[test]
+    fn a_malformed_env_file_names_its_line_and_never_quotes_it() {
+        let (result, tz) = load(
+            "# comment\nWATCHPOST_GITHUB_TOKEN=ghp_SECRET one two\nWATCHPOST_TZ=Europe/Madrid\n",
+        );
+        let err = result.expect_err("an unquoted value with spaces does not parse");
+
+        let text = err.to_string();
+        assert!(text.contains(".env"), "{text}");
+        assert!(text.contains("line 2 "), "{text}");
+        assert!(text.contains("after it"), "{text}");
+        assert!(!text.contains("ghp_SECRET"), "the token leaked: {text}");
+        assert_eq!(tz, None, "the message must be true: nothing after it loads");
+    }
+
+    #[test]
+    fn a_quoted_value_over_several_lines_is_not_mistaken_for_the_bad_line() {
+        let text = "WATCHPOST_LOG=\"a\nb\nc\"\n\nWATCHPOST_CRON=0 5 * * * *\nWATCHPOST_TZ=UTC\n";
+        assert_eq!(first_bad_line(text), 5);
+        assert_eq!(first_bad_line(&format!("\u{feff}{text}")), 5);
+    }
+
+    #[test]
+    fn a_well_formed_env_file_loads_and_an_absent_one_is_not_an_error() {
+        let (result, tz) =
+            load("WATCHPOST_CRON=\"0 5 * * * *\" # cron\nWATCHPOST_TZ=Europe/Madrid\n");
+        result.unwrap();
+        assert_eq!(tz.as_deref(), Some("Europe/Madrid"));
+
+        let dir = tempfile::tempdir().unwrap();
+        load_env_file(&dir.path().join(".env")).unwrap();
+    }
+
     fn base_env() -> Vec<(&'static str, Option<&'static str>)> {
         vec![("WATCHPOST_GITHUB_TOKEN", Some("ghp_test1234"))]
     }
@@ -216,6 +364,10 @@ mod tests {
             assert_eq!(c.db_path, PathBuf::from("./data/watchpost.db"));
             assert_eq!(c.cron_schedule, None);
             assert_eq!(c.github_api_base.as_str(), "https://api.github.com/");
+            assert_eq!(
+                c.github_page_base.as_ref().map(Url::as_str),
+                Some("https://github.com/")
+            );
             assert_eq!(c.timezone, Tz::UTC);
         });
     }
@@ -301,6 +453,32 @@ mod tests {
             assert_eq!(c.github_token, None);
             assert!(c.redacted_summary().contains("github_token=unset"));
         });
+    }
+
+    /// `WATCHPOST_DB_PATH=` used to open SQLite's private temporary database,
+    /// which held everything until the restart that discarded it.
+    #[test]
+    fn a_blank_variable_reads_as_unset() {
+        const VARS: [&str; 8] = [
+            "WATCHPOST_GITHUB_TOKEN",
+            "WATCHPOST_CRON",
+            "WATCHPOST_DB_PATH",
+            "WATCHPOST_HOST",
+            "WATCHPOST_PORT",
+            "WATCHPOST_LOG",
+            API_BASE_VAR,
+            TZ_VAR,
+        ];
+        // `Config` has no `PartialEq`; its `Debug` names every field.
+        let config_with = |value: Option<&str>| {
+            temp_env::with_vars(VARS.map(|name| (name, value)), || {
+                format!("{:?}", Config::from_env().unwrap())
+            })
+        };
+        let unset = config_with(None);
+        for raw in ["", "   ", "\n"] {
+            assert_eq!(config_with(Some(raw)), unset, "{raw:?}");
+        }
     }
 
     /// A token of blanks is the shape a quoted `.env` line or an empty secrets
@@ -409,6 +587,15 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// github.com is told nothing about repositories that live elsewhere: the
+    /// name of a private one is itself private.
+    #[test]
+    fn an_enterprise_api_base_has_no_page_base() {
+        temp_env::with_var(API_BASE_VAR, Some("https://ghe.example/api/v3"), || {
+            assert_eq!(Config::from_env().unwrap().github_page_base, None);
+        });
     }
 
     #[test]

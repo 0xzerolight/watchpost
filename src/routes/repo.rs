@@ -97,7 +97,11 @@ pub async fn repo_page(
     let mut page = loaded;
     refs_sort.apply(&mut page.referrers);
     paths_sort.apply(&mut page.paths);
-    let github = github_url(&state.cfg.github_page_base, &page.repo.name);
+    let github = state
+        .cfg
+        .github_page_base
+        .as_ref()
+        .and_then(|base| github_url(base, &page.repo.name));
 
     let view = RepoView {
         repo: &page.repo,

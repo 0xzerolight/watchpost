@@ -49,6 +49,9 @@ impl GhError {
             GhError::NotFound { .. } => {
                 "Not found on GitHub, or the token has no access.".to_owned()
             }
+            GhError::Status { status: 401, .. } => {
+                "GitHub rejected the token; it may have expired or been revoked.".to_owned()
+            }
             GhError::Status { status, .. } => format!("GitHub returned an error ({status})."),
             GhError::Network(_) => "Could not reach GitHub.".to_owned(),
             GhError::Decode { .. } => "GitHub returned an unexpected response.".to_owned(),
@@ -152,6 +155,21 @@ impl axum::response::IntoResponse for AppError {
 pub enum ConfigError {
     #[error("bad value for {var}: {msg}")]
     BadValue { var: String, msg: String },
+    /// Carries the position only: `dotenvy`'s own message quotes the line, and
+    /// the line can be the token.
+    #[error(
+        "{path}: line {line} could not be read as VARIABLE=value, so it and every setting after it \
+         were not loaded; a value with spaces needs quotes"
+    )]
+    EnvFileLine {
+        path: std::path::PathBuf,
+        line: usize,
+    },
+    #[error("{path}: {kind}, so its settings were not loaded")]
+    EnvFileUnread {
+        path: std::path::PathBuf,
+        kind: std::io::ErrorKind,
+    },
 }
 
 #[cfg(test)]
@@ -280,6 +298,15 @@ mod tests {
             }
             .user_message(),
             "GitHub returned an error (502)."
+        );
+
+        let rejected = GhError::Status {
+            status: 401,
+            url: url.clone(),
+        };
+        assert_eq!(
+            rejected.user_message(),
+            "GitHub rejected the token; it may have expired or been revoked."
         );
 
         let decode = GhError::Decode {

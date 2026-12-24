@@ -4,10 +4,11 @@
 //! Every request funnels through [`GhClient::send`], which classifies
 //! non-2xx responses via [`crate::ratelimit::classify`] and maps them onto
 //! [`GhError`]. Two failures are retried exactly once each: `SecondaryLimited`
-//! after sleeping `min(retry_after, 120s)`, and a 5xx `Transient` after
-//! `TRANSIENT_RETRY_DELAY` — otherwise one flaky 502 would cost that repo a
-//! 30min–24h backoff. A second failure returns the typed error to the
-//! caller. No response, header, or JSON value is ever
+//! after sleeping `retry_after`, when that is at most `SECONDARY_RETRY_CAP`,
+//! and a 5xx `Transient` after `TRANSIENT_RETRY_DELAY` — otherwise one flaky
+//! 502 would cost that repo a 30min–24h backoff. A longer `retry_after` goes
+//! straight back to the caller, whose rate gate waits it out. A second failure
+//! returns the typed error to the caller. No response, header, or JSON value is ever
 //! `.unwrap()`/`.expect()`d — malformed input degrades to a typed error
 //! (or, for the `Link` header, to "no next page") rather than panicking.
 
@@ -25,6 +26,8 @@ use crate::ratelimit::{GhFailureClass, classify};
 use crate::types::{GhRepo, TrafficDay};
 
 const BODY_SNIPPET_CAP: usize = 256;
+/// The longest secondary limit waited out inside a request. Retrying a longer
+/// one at the cap is a request GitHub said not to send, and bound to fail.
 const SECONDARY_RETRY_CAP: Duration = Duration::from_secs(120);
 const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const RATE_LIMIT_WARN_THRESHOLD: i64 = 500;
@@ -35,8 +38,6 @@ const STAR_ACCEPT: &str = "application/vnd.github.star+json";
 /// struct serves both.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrafficSeries {
-    pub count: i64,
-    pub uniques: i64,
     #[serde(rename = "views", alias = "clones")]
     pub days: Vec<TrafficDay>,
 }
@@ -138,13 +139,27 @@ impl GhClient {
         Ok(Self { client, base_url })
     }
 
-    /// Token reachability + budget check for `--doctor`. Not part of the
-    /// collector flow: `/rate_limit` itself does not consume quota, and the
-    /// collector already learns the budget from response headers.
-    pub async fn rate_limit(&self) -> Result<RateLimitInfo, GhError> {
-        let url = self.join("rate_limit")?;
-        let resp: RateLimitResponse = self.get_json(&url, None).await?;
-        Ok(resp.resources.core)
+    /// Whether GitHub accepts the token, and the budget it has: the probe
+    /// behind the setup page and `--doctor`. `Ok(None)` is a token that works
+    /// on a server with no rate limit to report.
+    ///
+    /// `/rate_limit` comes first because it consumes no quota. A GitHub
+    /// Enterprise Server with rate limiting off, its default, answers it with a
+    /// 404 for every token, good or bad, so there the authenticated `/user`
+    /// decides. Taking that 404 itself as success was rejected: a wrong API
+    /// base answers 404 too, and it does so for `/user` as well.
+    pub async fn check_token(&self) -> Result<Option<RateLimitInfo>, GhError> {
+        match self
+            .get_json::<RateLimitResponse>(&self.join("rate_limit")?, None)
+            .await
+        {
+            Ok(resp) => Ok(Some(resp.resources.core)),
+            Err(GhError::NotFound { .. }) => {
+                self.send(&self.join("user")?, None).await?;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn user_repos(&self) -> Result<Vec<GhRepo>, GhError> {
@@ -202,41 +217,24 @@ impl GhClient {
         self.paginate(&format!("repos/{name}/releases")).await
     }
 
-    /// Fetch up to `max_pages` pages of stargazers starting at
-    /// `start_page`, sending the `star+json` accept header GitHub requires
-    /// to include `starred_at`. Returns `(stars, more)` where `more` is
-    /// true if a further page remains unfetched.
-    pub async fn stargazer_pages(
+    /// Fetch one page of stargazers, sending the `star+json` accept header
+    /// GitHub requires to include `starred_at`. Returns `(stars, more)` where
+    /// `more` is true if a further page remains.
+    ///
+    /// One page per call, unlike the other listings: the collector spends a
+    /// page budget shared across repos, so it does the paging.
+    pub async fn stargazer_page(
         &self,
         name: &str,
-        start_page: u32,
-        max_pages: u32,
+        page: u32,
     ) -> Result<(Vec<GhStar>, bool), GhError> {
-        let mut all = Vec::new();
-        let mut page = start_page;
-        let mut fetched = 0u32;
-        let mut more = false;
+        let mut url = self.join(&format!("repos/{name}/stargazers"))?;
+        url.query_pairs_mut()
+            .append_pair("per_page", "100")
+            .append_pair("page", &page.to_string());
 
-        while fetched < max_pages {
-            let mut url = self.join(&format!("repos/{name}/stargazers"))?;
-            url.query_pairs_mut()
-                .append_pair("per_page", "100")
-                .append_pair("page", &page.to_string());
-
-            let (items, next): (Vec<GhStar>, _) = self.get_page(&url, Some(STAR_ACCEPT)).await?;
-            all.extend(items);
-            fetched += 1;
-
-            match next {
-                Some(_) if fetched < max_pages => page += 1,
-                Some(_) => {
-                    more = true;
-                }
-                None => break,
-            }
-        }
-
-        Ok((all, more))
+        let (stars, next) = self.get_page(&url, Some(STAR_ACCEPT)).await?;
+        Ok((stars, next.is_some()))
     }
 
     fn join(&self, path: &str) -> Result<Url, GhError> {
@@ -295,7 +293,7 @@ impl GhClient {
         Ok((items, next))
     }
 
-    /// Send a GET, retrying once on `SecondaryLimited` and once on a 5xx
+    /// Send a GET, retrying once on a short `SecondaryLimited` and once on a 5xx
     /// `Transient`. The two budgets are independent — a response that is
     /// rate-limited and later flaky still gets one attempt of each kind, and
     /// neither can loop. Returns the raw response on success or a typed
@@ -331,11 +329,11 @@ impl GhClient {
 
             match classify(status, &headers, &snippet) {
                 GhFailureClass::SecondaryLimited { retry_after } => {
-                    if retried_secondary {
+                    if retried_secondary || retry_after > SECONDARY_RETRY_CAP {
                         return Err(GhError::SecondaryLimited { retry_after });
                     }
                     retried_secondary = true;
-                    tokio::time::sleep(retry_after.min(SECONDARY_RETRY_CAP)).await;
+                    tokio::time::sleep(retry_after).await;
                     continue;
                 }
                 GhFailureClass::PrimaryLimited { reset_at } => {

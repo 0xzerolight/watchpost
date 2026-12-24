@@ -6,7 +6,7 @@ use tracing_subscriber::Registry;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use watchpost::collector::try_run_cycle;
-use watchpost::config::{Config, resolve_token};
+use watchpost::config::{Config, load_dotenv, resolve_token};
 use watchpost::db::{Db, queries};
 use watchpost::doctor::run_doctor;
 use watchpost::gh_client::GhClient;
@@ -15,7 +15,12 @@ use watchpost::state::AppState;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    dotenvy::dotenv().ok();
+    // A broken `.env` degrades rather than stops: whatever it was setting has a
+    // default. It must not degrade in silence, though, and there is no
+    // subscriber yet, since the log level is one of the settings it may hold.
+    if let Err(e) = load_dotenv() {
+        eprintln!("warning: {e}");
+    }
 
     // Config first, logging second: the log level is one of the settings, so
     // reading the environment twice is how the two would drift apart. The only
