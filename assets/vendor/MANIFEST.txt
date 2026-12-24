@@ -24,10 +24,10 @@ source:  https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js
 license: 0BSD (Zero-Clause BSD)
 
 name:    Chart.js
-version: 4.6.4
-file:    chart-4.6.4.umd.js
-sha256:  00b420295b61f4b3828c7fa0cce0498028597240923b3576d34242ae5a752fb4
-source:  https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.js
+version: 4.6.3
+file:    chart-4.6.3.umd.js
+sha256:  7d1d695f6f0837c5e13dbda1b4935096bd75dd5de766104b0585a41dce46a67b
+source:  https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.js
 license: MIT
 note:    chart.umd.js is already minified. The package also ships it as
          chart.umd.min.js; the two differ only in the source map they name.
