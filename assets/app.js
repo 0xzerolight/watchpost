@@ -1351,6 +1351,53 @@
     };
   }
 
+  /*
+   * Put the chart into words, as the canvas's `aria-label`.
+   *
+   * The server names the chart and nothing more, because only this file knows
+   * the period showing and how it was bucketed. Per series: the first and last
+   * observed value, the highest and when, and how many columns were not
+   * observed. No totals, because uniques must never be summed.
+   */
+  function describeChart(canvas, spec, view) {
+    var longDate = function (label) {
+      return shortTick(label) + ", " + label.slice(0, 4);
+    };
+    var columnName = function (key) {
+      return view.kind === "month"
+        ? "in " + shortTick(key)
+        : (view.kind === "week" ? "in the week of " : "on ") + longDate(key);
+    };
+    var series = spec.datasets.map(function (descriptor) {
+      var values = view.values[descriptor.source];
+      var seen = values.filter(function (v) {
+        return v !== null;
+      });
+      var label = datasetLabel(descriptor, view);
+      if (!seen.length) {
+        return label + ": not observed.";
+      }
+      var peak = Math.max.apply(null, seen);
+      var missing = values.length - seen.length;
+      return (
+        label + ": first " + seen[0].toLocaleString("en") +
+        ", last " + seen[seen.length - 1].toLocaleString("en") +
+        ", highest " + peak.toLocaleString("en") + " " +
+        columnName(view.keys[values.indexOf(peak)]) +
+        (missing
+          ? ". Not observed: " + missing + " of " + values.length + " " +
+            view.kind + "s."
+          : ".")
+      );
+    });
+    canvas.setAttribute(
+      "aria-label",
+      spec.datasets[0].label + " by " + view.kind + ", " +
+        longDate(view.from) + " to " + longDate(view.to) + ". " +
+        series.join(" "),
+    );
+  }
+
   function buildDataset(descriptor, view) {
     return descriptor.style === "bar"
       ? buildBarDataset(descriptor, view)
@@ -1561,6 +1608,7 @@
     // the CSS-derived greys onto ticks, grid and tooltip in one pass.
     applyChartChrome(chart);
     chart.update("none");
+    describeChart(canvas, spec, view);
   }
 
   /*
@@ -1600,6 +1648,7 @@
     chart.$wp.titles = coverage.titles;
     chart.$wp.partial = coverage.partial;
     chart.update("none");
+    describeChart(canvas, spec, view);
   }
 
   /* The whole-history payload the charts zoom over, and the period showing. */
@@ -1822,8 +1871,9 @@
    * Everything the charts plot at the trailing `days` of `payload`, and
    * nothing about the charts themselves.
    *
-   * Returns `{keys, titles, bucketOf, kind, spans, cutTo, uniquesLabel,
-   * values, observed}` — axis labels, tooltip headings, the marker plugin's
+   * Returns `{from, to, keys, titles, bucketOf, kind, spans, cutTo,
+   * uniquesLabel, values, observed}` — the window's first and last day, axis
+   * labels, tooltip headings, the marker plugin's
    * date → column map, the bucket width the window came out at, each bucket's
    * calendar length (null at day zoom), how many days the first bucket keeps
    * when the period starts inside it (0 when it does not), the name the
@@ -1866,6 +1916,8 @@
     });
 
     return {
+      from: labels[0],
+      to: labels[labels.length - 1],
       keys: buckets.map(function (b) {
         return b.key;
       }),
