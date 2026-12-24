@@ -153,15 +153,16 @@ main() {
     docker compose up -d
 
     # --- Wait for it to answer ---
+    # --noproxy: with http_proxy set, curl would ask the proxy for localhost.
     info "Waiting for watchpost to start..."
     for _ in $(seq 1 30); do
-        if curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
+        if curl --noproxy '*' -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
             break
         fi
         sleep 1
     done
 
-    if ! curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
+    if ! curl --noproxy '*' -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
         error "watchpost did not answer on /health within 30 seconds."
         echo ""
         echo "  Check the log: cd ${INSTALL_DIR} && docker compose logs"
