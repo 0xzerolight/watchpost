@@ -223,3 +223,25 @@ async fn secondary_limit_retried_once_then_typed() {
 
     server2.verify().await;
 }
+
+/// GitHub asks not to be contacted again until the time has passed, so a limit
+/// too long to wait out in the request is reported at once and never retried.
+#[tokio::test]
+async fn a_long_secondary_limit_is_returned_without_a_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/limited"))
+        .respond_with(ResponseTemplate::new(403).insert_header("retry-after", "300"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client_for(&server).repo("octo/limited").await.unwrap_err();
+
+    let wait = std::time::Duration::from_secs(300);
+    assert!(
+        matches!(err, GhError::SecondaryLimited { retry_after } if retry_after == wait),
+        "got {err:?}"
+    );
+    server.verify().await;
+}

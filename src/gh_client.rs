@@ -4,10 +4,11 @@
 //! Every request funnels through [`GhClient::send`], which classifies
 //! non-2xx responses via [`crate::ratelimit::classify`] and maps them onto
 //! [`GhError`]. Two failures are retried exactly once each: `SecondaryLimited`
-//! after sleeping `min(retry_after, 120s)`, and a 5xx `Transient` after
-//! `TRANSIENT_RETRY_DELAY` — otherwise one flaky 502 would cost that repo a
-//! 30min–24h backoff. A second failure returns the typed error to the
-//! caller. No response, header, or JSON value is ever
+//! after sleeping `retry_after`, when that is at most `SECONDARY_RETRY_CAP`,
+//! and a 5xx `Transient` after `TRANSIENT_RETRY_DELAY` — otherwise one flaky
+//! 502 would cost that repo a 30min–24h backoff. A longer `retry_after` goes
+//! straight back to the caller, whose rate gate waits it out. A second failure
+//! returns the typed error to the caller. No response, header, or JSON value is ever
 //! `.unwrap()`/`.expect()`d — malformed input degrades to a typed error
 //! (or, for the `Link` header, to "no next page") rather than panicking.
 
@@ -25,6 +26,8 @@ use crate::ratelimit::{GhFailureClass, classify};
 use crate::types::{GhRepo, TrafficDay};
 
 const BODY_SNIPPET_CAP: usize = 256;
+/// The longest secondary limit waited out inside a request. Retrying a longer
+/// one at the cap is a request GitHub said not to send, and bound to fail.
 const SECONDARY_RETRY_CAP: Duration = Duration::from_secs(120);
 const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const RATE_LIMIT_WARN_THRESHOLD: i64 = 500;
@@ -276,7 +279,7 @@ impl GhClient {
         Ok((items, next))
     }
 
-    /// Send a GET, retrying once on `SecondaryLimited` and once on a 5xx
+    /// Send a GET, retrying once on a short `SecondaryLimited` and once on a 5xx
     /// `Transient`. The two budgets are independent — a response that is
     /// rate-limited and later flaky still gets one attempt of each kind, and
     /// neither can loop. Returns the raw response on success or a typed
@@ -312,11 +315,11 @@ impl GhClient {
 
             match classify(status, &headers, &snippet) {
                 GhFailureClass::SecondaryLimited { retry_after } => {
-                    if retried_secondary {
+                    if retried_secondary || retry_after > SECONDARY_RETRY_CAP {
                         return Err(GhError::SecondaryLimited { retry_after });
                     }
                     retried_secondary = true;
-                    tokio::time::sleep(retry_after.min(SECONDARY_RETRY_CAP)).await;
+                    tokio::time::sleep(retry_after).await;
                     continue;
                 }
                 GhFailureClass::PrimaryLimited { reset_at } => {
