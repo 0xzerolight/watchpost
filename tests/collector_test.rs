@@ -19,7 +19,7 @@ use watchpost::config::{Config, TokenSource};
 use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
-use watchpost::types::GhRepo;
+use watchpost::types::{GhRepo, PopularKind};
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
@@ -629,6 +629,25 @@ async fn a_failed_discovery_write_lands_no_repos() {
     );
 }
 
+/// Every day-keyed number stored for `repo_id`, printed for comparison.
+async fn stored_values(state: &AppState, repo_id: i64) -> String {
+    state
+        .db
+        .call(move |c| {
+            Ok(format!(
+                "{:#?}",
+                (
+                    queries::export_stats(c, repo_id)?,
+                    queries::export_popular(c, repo_id, PopularKind::Referrers)?,
+                    queries::export_popular(c, repo_id, PopularKind::Paths)?,
+                    queries::export_release_assets(c, repo_id)?,
+                )
+            ))
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn run_cycle_twice_identical_rowcounts() {
     let server = MockServer::start().await;
@@ -652,6 +671,7 @@ async fn run_cycle_twice_identical_rowcounts() {
         count(&state, "repo_popular_paths").await,
         count(&state, "release_assets").await,
     );
+    let values_one = stored_values(&state, ID_A).await;
 
     run_cycle(state.clone()).await;
     let after_two = (
@@ -664,6 +684,13 @@ async fn run_cycle_twice_identical_rowcounts() {
 
     assert_eq!(after_one, after_two, "second cycle must not duplicate rows");
     assert!(after_one.4 > 0, "first cycle must have written something");
+    // An upsert that added to the day instead of rewriting it would keep the
+    // row counts above and double every number.
+    assert_eq!(
+        values_one,
+        stored_values(&state, ID_A).await,
+        "second cycle must not change what the day holds"
+    );
 }
 
 #[tokio::test]

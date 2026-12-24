@@ -390,29 +390,25 @@ pub fn update_deltas_recent(conn: &Connection, window_days: u32) -> Result<(), D
 /// LAG-based delta computation (ghstats' `UPDATE ... FROM` pattern —
 /// substrate rule 3). The outer `UPDATE` rewrites the trailing
 /// `window_days`; the LAG CTE spans **twice** that, so the oldest row being
-/// updated still sees the predecessor it is a diff against. A row with no
-/// visible predecessor gets `delta = count` (baseline-from-zero), via the
-/// `COALESCE`.
+/// updated still sees the predecessor it is a diff against.
 ///
 /// Both bounds are load-bearing. Scoping the CTE to `window_days` too would
 /// give the first in-window row `LAG = NULL`, so its delta would become the
 /// *full* rolling count — a fake spike at the window edge every cycle. Not
-/// scoping it at all recomputes `LAG` over every row these tables have ever
-/// held, hourly, for a result the outer `WHERE` then throws away: cost that
-/// grows with history rather than with the window.
+/// scoping it at all sorts every row these tables have ever held for a result
+/// the outer `WHERE` then throws away. The bound saves the sort, not the read:
+/// SQLite still walks the whole `(repo_id, key, date)` index, which is cheap
+/// at the few rows a repo adds per day.
 ///
-/// Doubling is what makes the two bounds agree: a row at the outer window's
-/// edge keeps its predecessor as long as the gap between the two is at most
-/// `window_days`. While a key is getting traffic that gap is one cycle.
-///
-/// Any observation gap wider than `2 × window_days` drops the predecessor and
-/// the row restarts from baseline. A collector outage does that; so, routinely,
-/// does a long-tail key — GitHub only returns referrers and paths with traffic
-/// in the window, so a key that goes quiet for six weeks and comes back has no
-/// rows in between. `popular_dead_key_keeps_its_first_count_and_stops_there`
-/// models one with a 200-day gap. Baseline-from-zero is the more correct
-/// reading in both cases: `count` is GitHub's rolling 14-day total, so the two
-/// observations cover disjoint periods and the later count is all new traffic.
+/// The predecessor counts only when it is less than 14 days older. `count` is
+/// GitHub's rolling 14-day total, so two readings further apart cover disjoint
+/// periods and their difference describes nothing that happened: the later
+/// count is all new traffic, and the row takes it whole through the
+/// `COALESCE`, like a row with no predecessor. A collector outage leaves such
+/// a gap; so, routinely, does a long-tail key, because GitHub only returns
+/// referrers and paths with traffic in the window. Relying on the CTE's reach
+/// for this was the rejected alternative: it is measured from today, so one
+/// row's delta changed as the row aged.
 fn update_deltas_table(
     conn: &Connection,
     table: &str,
@@ -425,8 +421,10 @@ fn update_deltas_table(
              uniques_delta = COALESCE(lag_tbl.delta_uniques, lag_tbl.uniques)
          FROM (
              SELECT repo_id, date, {key} AS k, count, uniques,
-                    count - LAG(count) OVER w AS delta_count,
-                    uniques - LAG(uniques) OVER w AS delta_uniques
+                    CASE WHEN julianday(date) - julianday(LAG(date) OVER w) < 14
+                         THEN count - LAG(count) OVER w END AS delta_count,
+                    CASE WHEN julianday(date) - julianday(LAG(date) OVER w) < 14
+                         THEN uniques - LAG(uniques) OVER w END AS delta_uniques
              FROM {table}
              WHERE date >= date('now', ?1)
              WINDOW w AS (PARTITION BY repo_id, {key} ORDER BY date)
@@ -481,13 +479,16 @@ const CHANGE_STAT_COLUMNS: [ChangeMetric; 5] = [
 /// repo's previous reading started from zero, so its first reading is all
 /// downloads, and a new release's first day appears on that day.
 ///
-/// The `days` filter sits in the outer `SELECT`, never in the CTE. Filtering
-/// before the `LAG` would strip the predecessor of the window's first row and
-/// turn a level into a delta — the fake-spike-at-the-window-edge trap
-/// [`update_deltas_table`] documents at length. That one can bound its CTE by
-/// doubling the window because its rows are a rolling 14-day count; these are
-/// running totals with no such horizon, so the CTE reads full history and the
-/// outer `LIMIT` is what bounds the work that reaches the page.
+/// The `days` filter sits outside the `LAG`, never before it. Filtering first
+/// would strip the predecessor of the window's first row and turn a level into
+/// a delta — the fake-spike-at-the-window-edge trap [`update_deltas_table`]
+/// documents at length. That one can bound its CTE by doubling the window
+/// because its rows are a rolling 14-day count; these are running totals with
+/// no such horizon. The stats and pulls branches read full history, one row
+/// per repo per day. Release assets are a row per asset per day, enough to
+/// hold the one connection for seconds, so that branch starts each repo at its
+/// last reading before the window and [`asset_gains_cte`] looks any older
+/// predecessor up.
 ///
 /// `days == 0` is an empty range, not "all time" — matching [`dense_series`].
 pub fn recent_changes(
@@ -579,10 +580,17 @@ pub fn recent_changes(
         "WITH {}
          SELECT g.repo_id, r.name, g.date, 'downloads', SUM(g.gained) AS delta
          FROM asset_gains g JOIN repos r ON r.id = g.repo_id
-         WHERE g.date >= ?1
          GROUP BY g.repo_id, r.name, g.date
          HAVING delta <> 0",
-        asset_gains_cte("repo_id IN (SELECT id FROM repos WHERE tracked = 1 AND hidden = 0)")
+        asset_gains_cte(
+            "repos t
+             JOIN release_assets a ON a.repo_id = t.id
+              AND a.date >= COALESCE(
+                      (SELECT MAX(b.date) FROM release_assets b
+                       WHERE b.repo_id = t.id AND b.date < ?1),
+                      ?1)
+             WHERE t.tracked = 1 AND t.hidden = 0"
+        )
     ))?;
 
     let mut out: Vec<RepoChange> = grouped
@@ -640,10 +648,11 @@ pub fn tracked_repos(conn: &Connection) -> Result<Vec<RepoRow>, DbError> {
 
 /// Every repo discovery has ever seen and not hidden, tracked or not — what
 /// the settings picker offers. `tracked_repos` is the collector's view; this
-/// one is the user's.
+/// one is the user's, so it is in the order a person would look a name up in:
+/// SQLite's default puts every capital before every lower-case letter.
 pub fn known_repos(conn: &Connection) -> Result<Vec<RepoRow>, DbError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {REPO_COLS} FROM repos WHERE hidden = 0 ORDER BY name"
+        "SELECT {REPO_COLS} FROM repos WHERE hidden = 0 ORDER BY name COLLATE NOCASE, name"
     ))?;
     let rows = stmt
         .query_map([], map_repo_row)?
@@ -795,45 +804,58 @@ fn map_overview_row(r: &rusqlite::Row) -> rusqlite::Result<RepoOverview> {
 ///
 /// Both callers share this one statement so the column order can never drift
 /// away from [`map_overview_row`]'s positional reads. `one_repo` splices the
-/// `?1` filter into **both** CTEs, not just the outer `WHERE`: a window
-/// function is an optimization barrier, so an outer-only filter still makes
-/// SQLite number every repo's stats rows and count every repo's events before
-/// discarding all but one. The literal fragments are built here, never from
-/// caller input.
+/// `?1` filter into the events CTE as well as the outer `WHERE`, so a page for
+/// one repo does not count every other repo's events first. The literal
+/// fragments are built here, never from caller input.
+///
+/// Each level is its own column's newest observed value, not the newest row's.
+/// The endpoints fail independently and the traffic upsert writes rows holding
+/// only its own columns, so the newest row can lack a star count that was read
+/// yesterday. Levels carry forward ([`Metric::carries_forward`]); taking the
+/// whole newest row printed that star count as never observed beside a chart
+/// still drawing it. Every lookup is one seek on the `(repo_id, date)` primary
+/// key.
 fn overview_sql(one_repo: bool) -> String {
     let (scope, outer, order) = if one_repo {
         ("WHERE repo_id = ?1", "AND r.id = ?1", "")
     } else {
-        ("", "", "ORDER BY r.name")
+        ("", "", "ORDER BY r.name COLLATE NOCASE, r.name")
     };
+    let levels = [
+        Metric::Stars,
+        Metric::Forks,
+        Metric::Watchers,
+        Metric::Issues,
+        Metric::Prs,
+    ]
+    .map(|metric| {
+        let col = metric.column();
+        format!(
+            "(SELECT s.{col} FROM repo_stats s
+                 WHERE s.repo_id = r.id AND s.{col} IS NOT NULL
+                 ORDER BY s.date DESC LIMIT 1)"
+        )
+    })
+    .join(",\n                ");
     format!(
-        "WITH latest AS (
-             SELECT repo_id, date, stars, forks, watchers, issues, prs,
-                    ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY date DESC) AS rn
-             FROM repo_stats {scope}
-         ),
-         ev AS (
+        "WITH ev AS (
              SELECT repo_id, COUNT(*) AS event_count FROM events {scope} GROUP BY repo_id
          )
          SELECT r.id, r.name, r.description, r.homepage, r.archived, r.fork,
                 r.last_synced_at, r.last_error, r.error_streak,
-                l.date, l.stars, l.forks, l.watchers, l.issues, l.prs,
+                (SELECT MAX(s.date) FROM repo_stats s WHERE s.repo_id = r.id),
+                {levels},
                 COALESCE(ev.event_count, 0) AS event_count
          FROM repos r
-         LEFT JOIN latest l ON l.repo_id = r.id AND l.rn = 1
          LEFT JOIN ev ON ev.repo_id = r.id
          WHERE r.tracked = 1 AND r.hidden = 0 {outer}
          {order}"
     )
 }
 
-/// Dashboard projection: one row per tracked, visible repo, joined to its
-/// latest `repo_stats` row and total event count. Uses a
-/// `ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY date DESC)` CTE to pick
-/// the latest row per repo — deliberately not SQLite's
-/// bare-column-with-`MAX()` extension (that only special-cases a single
-/// aggregate column per query and silently picks arbitrary values for the
-/// rest when more than one non-aggregated column is selected).
+/// Dashboard projection: one row per tracked, visible repo, with its last
+/// known levels, the day of its newest `repo_stats` row and its total event
+/// count.
 pub fn repo_overview(conn: &Connection) -> Result<Vec<RepoOverview>, DbError> {
     let mut stmt = conn.prepare(&overview_sql(false))?;
     let rows = stmt
@@ -1012,13 +1034,16 @@ pub fn dense_downloads_total(
     Ok(out)
 }
 
-/// The downloads each release-asset reading gained, as two CTEs ending in
+/// The downloads each release-asset reading gained, as three CTEs ending in
 /// `asset_gains(repo_id, date, gained)`: the one arithmetic behind both the
 /// downloads in [`recent_changes`] and [`dense_downloads_gained`]. Each caller
 /// once spelled it out itself, and the two drifted: the feed summed raw
 /// differences, so a fallen count read as negative downloads, while the badges
-/// clamped it. `scope` is the rows' `WHERE` predicate, always a literal from
-/// this module and never input.
+/// clamped it.
+///
+/// Gains are reported from the day bound to `?1` on. `rows` is what to read
+/// for them: a `FROM` body binding `release_assets` as `a`, always a literal
+/// from this module and never input.
 ///
 /// Not the movement of the repo's total. That total is GitHub's own sum, so it
 /// drops when a release leaves the repo — deleted, or moved to another repo
@@ -1063,19 +1088,37 @@ pub fn dense_downloads_total(
 /// a reading day after its upload, such as a draft the token cannot see that
 /// is published later, still counts its first reading as a baseline.
 ///
-/// Callers filter dates outside these CTEs, never inside: the `LAG` has to see
-/// the reading before a window's first day, or that day's level reads as a
-/// gain, and every asset would be "first seen" on the window's first day.
-fn asset_gains_cte(scope: &'static str) -> String {
+/// `rows` must reach back past `?1` to each repo's previous reading day, or the
+/// window's first day would read as every asset's first and its whole level as
+/// a gain. It need not reach further. An asset missing from that one reading
+/// has an older predecessor, which `readings` seeks through
+/// `idx_assets_series`; reading only that far without the seek counted such an
+/// asset's return as a baseline in the feed while the badges, which read all
+/// history, counted its gain. "First seen" needs no such lookup, because the
+/// first rule accepts no upload older than the previous reading day. Only a
+/// row stamped with an upload time later than its own day can escape that, and
+/// there the shorter read is the one that recognises the new upload.
+fn asset_gains_cte(rows: &'static str) -> String {
     format!(
-        "readings AS (
-             SELECT repo_id, date, download_count AS v, created_at,
-                    LAG(download_count) OVER (
-                        PARTITION BY repo_id, release_tag, asset_name ORDER BY date
+        "seen AS (
+             SELECT a.repo_id, a.date, a.release_tag, a.asset_name,
+                    a.download_count AS v, a.created_at,
+                    LAG(a.download_count) OVER (
+                        PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date
                     ) AS prev,
-                    MIN(date) OVER (PARTITION BY repo_id, created_at) AS first_seen
-             FROM release_assets
-             WHERE {scope}
+                    MIN(a.date) OVER (PARTITION BY a.repo_id, a.created_at) AS first_seen
+             FROM {rows}
+         ),
+         readings AS (
+             SELECT repo_id, date, v, created_at, first_seen,
+                    COALESCE(prev, (
+                        SELECT p.download_count FROM release_assets p
+                        WHERE p.repo_id = seen.repo_id AND p.release_tag = seen.release_tag
+                          AND p.asset_name = seen.asset_name AND p.date < seen.date
+                        ORDER BY p.date DESC LIMIT 1
+                    )) AS prev
+             FROM seen
+             WHERE date >= ?1
          ),
          asset_gains AS (
              SELECT repo_id, date,
@@ -1095,21 +1138,20 @@ fn asset_gains_cte(scope: &'static str) -> String {
     )
 }
 
-/// Release downloads gained, as a running level dense over the trailing `days`
-/// window ending today: what the downloads growth badges measure, by the same
-/// last-minus-first [`crate::series::growth`] as every other level. Each day
-/// adds what its assets gained, by [`asset_gains_cte`]'s arithmetic, which
-/// [`recent_changes`] shares.
+/// Release downloads gained on each day, dense over the trailing `days` window
+/// ending today: what the downloads growth badges add up. Each day is what its
+/// assets gained, by [`asset_gains_cte`]'s arithmetic, which [`recent_changes`]
+/// shares.
 ///
 /// Not [`dense_downloads_total`]'s movement: that total drops when a release
 /// leaves the repo, and growth measured across the drop read as minus every
 /// download the release ever had.
 ///
-/// The level starts on the first reading at what that day gained, which is 0
-/// unless an asset was uploaded that day, and carries across days with no
-/// reading. A day before the first reading is `None`, matching
-/// [`dense_downloads_total`]. `days == 0` is an empty range, matching
-/// [`dense_series`].
+/// Each day's own gain, not a running level. A level opens at what the first
+/// reading gained, and growth measured from there subtracted a first release's
+/// whole first day, which the feed did count. A day with no reading is `None`:
+/// what was gained on it is not known, and it is counted on the day of the next
+/// reading. `days == 0` is an empty range, matching [`dense_series`].
 pub fn dense_downloads_gained(
     conn: &Connection,
     repo_id: i64,
@@ -1120,42 +1162,25 @@ pub fn dense_downloads_gained(
     }
     let today = chrono::Utc::now().date_naive();
     let start = today - chrono::Duration::days(i64::from(days) - 1);
-    let start_str = start.to_string();
 
-    // Every reading day, oldest first, with what its assets gained. The level
-    // is a running sum, so the days before the window are walked too: the
-    // newest of them is the level the window opens on.
+    // The whole history, because the page's window is all of it.
     let mut stmt = conn.prepare(&format!(
         "WITH {}
          SELECT date, SUM(gained) FROM asset_gains
-         GROUP BY date
-         ORDER BY date",
-        asset_gains_cte("repo_id = ?1")
+         GROUP BY date",
+        asset_gains_cte("release_assets a WHERE a.repo_id = ?2")
     ))?;
-    let days_gained = stmt.query_map(params![repo_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })?;
-
-    let mut carried = None;
-    let mut observed = std::collections::HashMap::new();
-    let mut level = 0;
-    for day in days_gained {
-        let (date, gained) = day?;
-        level += gained;
-        if date < start_str {
-            carried = Some(level);
-        } else {
-            observed.insert(date, level);
-        }
-    }
+    let observed: std::collections::HashMap<String, i64> = stmt
+        .query_map(params![start.to_string(), repo_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
 
     let mut out = Vec::with_capacity(days as usize);
     for offset in 0..i64::from(days) {
         let date = (start + chrono::Duration::days(offset)).to_string();
-        if let Some(level) = observed.get(&date) {
-            carried = Some(*level);
-        }
-        out.push((date, carried));
+        let gained = observed.get(&date).copied();
+        out.push((date, gained));
     }
     Ok(out)
 }
@@ -1236,68 +1261,114 @@ pub fn first_observed_date(conn: &Connection, repo_id: i64) -> Result<Option<Str
 /// How many rows [`popular_items`] returns at most. All-time aggregation
 /// never forgets a key, so without a cap the tables would list every
 /// referrer/path ever seen and only grow.
-const POPULAR_LIMIT: u32 = 20;
+const POPULAR_LIMIT: usize = 20;
 
-/// Top referrers/paths over the trailing `days` (0 = all time), capped at
-/// [`POPULAR_LIMIT`] rows. Pinned aggregation:
+/// How many days apart two rolling 14-day counts must be to share no traffic.
 ///
-/// * `count = SUM(MAX(count_delta, 0))` — accumulated observed increases,
-///   never a plain `SUM(count_delta)`. Deltas are baseline + diffs of a
-///   rolling 14-day count, so a plain sum telescopes to the *last* snapshot:
-///   a referrer that went quiet months ago would sit pinned at its stale
-///   14-day count forever and outrank live ones. Clamping negatives makes
-///   the number monotone while traffic is observed — an estimator of
-///   cumulative traffic that undercounts before install and during downtime,
-///   but never inflates.
-/// * `uniques = MAX(uniques)` — peak daily snapshot, never a sum (do NOT
-///   copy ghstats' `get_popular_items`, which does `SUM(uniques_delta)` —
-///   exactly the summed-uniques mistake substrate rule 2 forbids).
+/// One more than the window's 14: a stored row is the day's maximum, so a row
+/// read just after midnight can still hold the previous day's window.
+const DISJOINT_COUNT_DAYS: i64 = 15;
+
+/// One referrer's or path's running all-time figures, fed its rows oldest
+/// first by [`popular_items`].
+#[derive(Default)]
+struct PopularFold {
+    /// Total views up to each observed day, as `(day number, total)`,
+    /// ascending in both.
+    totals: Vec<(i64, i64)>,
+    title: Option<String>,
+    uniques: i64,
+}
+
+impl PopularFold {
+    fn add(&mut self, day: i64, title: Option<String>, count: i64, uniques: i64) {
+        // The newest total whose window ended before this row's began: what
+        // `count` adds to without overlap. `partition_point` is the number of
+        // such rows, the vector being in date order.
+        let disjoint = self
+            .totals
+            .partition_point(|(d, _)| *d <= day - DISJOINT_COUNT_DAYS);
+        let before = disjoint.checked_sub(1).map_or(0, |i| self.totals[i].1);
+        let total = self.total().max(before + count);
+        self.totals.push((day, total));
+        self.title = title.or(self.title.take());
+        self.uniques = self.uniques.max(uniques);
+    }
+
+    fn total(&self) -> i64 {
+        self.totals.last().map_or(0, |(_, total)| *total)
+    }
+}
+
+/// The busiest referrers or paths over everything stored, busiest first and
+/// capped at [`POPULAR_LIMIT`] rows.
+///
+/// GitHub reports each key's views as a rolling 14-day total, so the all-time
+/// figure has to be rebuilt from overlapping windows. A row's total is the
+/// larger of two things known to have happened: the total as of the row
+/// before it, and the row's own count on top of the total as of the newest row
+/// far enough back to share no day with it ([`DISJOINT_COUNT_DAYS`]). Neither
+/// counts a view twice, so the figure never exceeds the real traffic. It can
+/// fall short: before watchpost was installed, across downtime, and while a
+/// key was too quiet for GitHub's top ten.
+///
+/// Rejected: summing the day-over-day increases, `SUM(MAX(count_delta, 0))`.
+/// The views expiring from the window hide as many new ones, so a source
+/// sending a steady ten a day stopped at 140 for good and one old spike
+/// outranked it. A plain `SUM(count_delta)` is worse, telescoping to the last
+/// count read, and `SUM(count)` counts each view once per day it stayed in the
+/// window.
+///
+/// Folded here rather than in SQL because each total depends on an earlier
+/// one. GitHub lists ten keys at a time, so the rows are few.
+///
+/// Uniques are the peak count, never a sum: the same person may be behind two
+/// readings. The title is the newest one read, since a page can be renamed.
 pub fn popular_items(
     conn: &Connection,
     repo_id: i64,
     kind: PopularKind,
-    days: u32,
 ) -> Result<Vec<PopularItem>, DbError> {
-    // Referrers have no title column, so that table selects a literal NULL —
-    // the two kinds keep one row type and one mapping function.
+    // Referrers have no title column, so that table selects a literal NULL:
+    // the two kinds keep one row type and one fold.
     let (table, key, title) = match kind {
         PopularKind::Referrers => ("repo_referrers", "referrer", "NULL"),
-        PopularKind::Paths => ("repo_popular_paths", "path", "MAX(title)"),
+        PopularKind::Paths => ("repo_popular_paths", "path", "title"),
     };
-    let window_clause = if days == 0 {
-        String::new()
-    } else {
-        " AND date >= date('now', ?2)".to_string()
-    };
-    let sql = format!(
-        "SELECT {key} AS name,
-                {title} AS title,
-                SUM(MAX(count_delta, 0)) AS count,
-                MAX(uniques) AS uniques
+    // The day as an integer. The cast drops the half every midnight's Julian
+    // day carries, so differences are whole days.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {key}, CAST(julianday(date) AS INTEGER), {title}, count, uniques
          FROM {table}
-         WHERE repo_id = ?1{window_clause}
-         GROUP BY {key}
-         ORDER BY count DESC
-         LIMIT {POPULAR_LIMIT}"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let map_row = |r: &rusqlite::Row| -> rusqlite::Result<PopularItem> {
-        Ok(PopularItem {
-            name: r.get(0)?,
-            title: r.get(1)?,
-            count: r.get(2)?,
-            uniques: r.get(3)?,
+         WHERE repo_id = ?1
+         ORDER BY date"
+    ))?;
+    let mut rows = stmt.query(params![repo_id])?;
+    let mut folds: std::collections::HashMap<String, PopularFold> =
+        std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        folds.entry(row.get(0)?).or_default().add(
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        );
+    }
+
+    let mut items: Vec<PopularItem> = folds
+        .into_iter()
+        .map(|(name, fold)| PopularItem {
+            name,
+            count: fold.total(),
+            title: fold.title,
+            uniques: fold.uniques,
         })
-    };
-    let rows = if days == 0 {
-        stmt.query_map(params![repo_id], map_row)?
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        let window = format!("-{days} day");
-        stmt.query_map(params![repo_id, window], map_row)?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    Ok(rows)
+        .collect();
+    // The name breaks ties, or the map's order would decide which equal keys
+    // make the cut, differently on each load.
+    items.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    items.truncate(POPULAR_LIMIT);
+    Ok(items)
 }
 
 // ---------------------------------------------------------------------------
@@ -1736,6 +1807,29 @@ mod tests {
         upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
         upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
         assert_eq!(count_rows(&c, "repo_stats"), 2);
+        // Rewritten, not added to: the row count alone cannot tell.
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(5), Some(3)));
+        assert_eq!(get_views(&c, 1, "2026-08-02"), (Some(8), Some(4)));
+    }
+
+    #[test]
+    fn a_lower_traffic_reading_the_same_day_keeps_the_higher_one() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        for count in [5, 3] {
+            let days = traffic_days(&[("2026-08-01", count, count)]);
+            upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
+        }
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(5), Some(5)));
+    }
+
+    #[test]
+    fn a_day_observed_with_no_traffic_reads_back_as_zero_not_as_unknown() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        let days = traffic_days(&[("2026-08-01", 0, 0)]);
+        upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(0), Some(0)));
     }
 
     #[test]
@@ -1851,12 +1945,12 @@ mod tests {
 
     #[test]
     fn deltas_scoped_to_window() {
-        // referrer rows at -30d and -5d; update_deltas_recent(21) touches
-        // only -5d.
+        // referrer rows at -25d and -15d; update_deltas_recent(21) touches
+        // only -15d.
         let c = test_conn();
         seed_repo(&c, 1);
-        let old = days_ago(30);
-        let recent = days_ago(5);
+        let old = days_ago(25);
+        let recent = days_ago(15);
         upsert_referrers(
             &c,
             1,
@@ -1944,202 +2038,169 @@ mod tests {
         assert_eq!(delta, 3);
     }
 
+    /// Two rolling 14-day counts at least 14 days apart share no traffic, so
+    /// the later one is all new. Both columns, because each has its own guard.
     #[test]
-    fn delta_lag_reaches_back_twice_the_window() {
-        // -30d is outside the 21-day update window but inside the LAG CTE's
-        // 42-day reach, so the -1d row is still a diff. This is the gap the
-        // doubled CTE window exists to cover.
+    fn a_delta_across_disjoint_windows_is_the_whole_count() {
         let c = test_conn();
         seed_repo(&c, 1);
-        let older = days_ago(30);
-        let recent = days_ago(1);
-        upsert_referrers(
-            &c,
-            1,
-            &older,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 100,
-                uniques: 10,
-            }],
-        )
-        .unwrap();
-        upsert_referrers(
-            &c,
-            1,
-            &recent,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 130,
-                uniques: 12,
-            }],
-        )
-        .unwrap();
+        seed_referrer(&c, &days_ago(28), "google", 100, 10);
+        seed_referrer(&c, &days_ago(14), "google", 130, 12); // 14 days on
+        seed_referrer(&c, &days_ago(1), "google", 135, 11); // 13 days on
         update_deltas_recent(&c, 21).unwrap();
-        let delta: i64 = c
-            .query_row(
-                "SELECT count_delta FROM repo_referrers WHERE date = ?1",
-                [&recent],
-                |r| r.get(0),
-            )
+        let deltas: Vec<(i64, i64)> = c
+            .prepare("SELECT count_delta, uniques_delta FROM repo_referrers ORDER BY date")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(delta, 30); // 130 - 100
+        // The first row is outside the update window and keeps its default.
+        assert_eq!(deltas, [(0, 0), (130, 12), (5, -1)]);
     }
 
-    #[test]
-    fn delta_beyond_twice_the_window_restarts_from_zero() {
-        // The predecessor at -50d is outside the CTE's 42-day reach, so the
-        // -1d row has no visible LAG and takes its full count as a fresh
-        // baseline. Documents the deliberate cost of bounding the recompute —
-        // a gap this wide is what a referrer that went quiet and came back
-        // looks like, GitHub having reported no rows for it in between.
-        let c = test_conn();
-        seed_repo(&c, 1);
-        let ancient = days_ago(50);
-        let recent = days_ago(1);
-        upsert_referrers(
-            &c,
-            1,
-            &ancient,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 100,
-                uniques: 10,
-            }],
-        )
-        .unwrap();
-        upsert_referrers(
-            &c,
-            1,
-            &recent,
-            &[PopularDay {
-                name: "google".into(),
-                title: None,
-                count: 130,
-                uniques: 12,
-            }],
-        )
-        .unwrap();
-        update_deltas_recent(&c, 21).unwrap();
-        let (count_delta, uniques_delta): (i64, i64) = c
-            .query_row(
-                "SELECT count_delta, uniques_delta FROM repo_referrers WHERE date = ?1",
-                [&recent],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(count_delta, 130); // baseline-from-zero, not 130 - 100
-        assert_eq!(uniques_delta, 12);
+    /// One referrer reading: GitHub's rolling 14-day `count` as of `date`.
+    fn seed_referrer(conn: &Connection, date: &str, name: &str, count: i64, uniques: i64) {
+        let row = PopularDay {
+            name: name.into(),
+            title: None,
+            count,
+            uniques,
+        };
+        upsert_referrers(conn, 1, date, &[row]).unwrap();
+    }
+
+    fn top_referrers(conn: &Connection) -> Vec<(String, i64)> {
+        popular_items(conn, 1, PopularKind::Referrers)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.name, item.count))
+            .collect()
     }
 
     #[test]
     fn popular_uniques_is_peak_not_sum() {
         // referrer uniques 5 on day1, 3 on day2 -> popular_items reports 5
-        // (MAX), never 8 (sum) or delta-sum. Rows are seeded directly with
-        // count_delta/uniques already set, so this targets popular_items'
-        // aggregation SQL independent of update_deltas_recent.
+        // (MAX), never 8 (sum) or delta-sum.
         let c = test_conn();
         seed_repo(&c, 1);
-        let d1 = days_ago(2);
-        let d2 = days_ago(1);
-        c.execute(
-            "INSERT INTO repo_referrers (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-             VALUES (1, ?1, 'google', 5, 5, 5, 5)",
-            [&d1],
-        )
-        .unwrap();
-        c.execute(
-            "INSERT INTO repo_referrers (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-             VALUES (1, ?1, 'google', 8, 3, 3, 3)",
-            [&d2],
-        )
-        .unwrap();
-        let items = popular_items(&c, 1, PopularKind::Referrers, 0).unwrap();
+        seed_referrer(&c, &days_ago(2), "google", 5, 5);
+        seed_referrer(&c, &days_ago(1), "google", 8, 3);
+        let items = popular_items(&c, 1, PopularKind::Referrers).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].uniques, 5); // MAX, never 8 (sum) nor delta-sum
-        assert_eq!(items[0].count, 8); // SUM(MAX(count_delta, 0)) = 5 + 3
+        assert_eq!(items[0].uniques, 5);
+        assert_eq!(items[0].count, 8);
     }
 
     #[test]
     fn popular_count_accumulates_increases_not_last_snapshot() {
-        // Rolling 14-day counts 10, 500, 120, 5 over four days. Deltas as
-        // update_deltas_recent computes them: 10 (baseline), 490, -380, -115.
-        // A plain SUM telescopes to 5 — the *last* snapshot; the clamped sum
-        // is 10 + 490 = 500, the traffic actually observed arriving.
+        // Rolling 14-day counts 10, 500, 120, 5 over four days. The last
+        // snapshot says 5; 500 views were seen arriving.
         let c = test_conn();
         seed_repo(&c, 1);
         for (n, count) in [(4, 10), (3, 500), (2, 120), (1, 5)] {
-            upsert_referrers(
-                &c,
-                1,
-                &days_ago(n),
-                &[PopularDay {
-                    name: "hn".into(),
-                    title: None,
-                    count,
-                    uniques: 1,
-                }],
-            )
-            .unwrap();
+            seed_referrer(&c, &days_ago(n), "hn", count, 1);
         }
-        update_deltas_recent(&c, 21).unwrap();
-        let items = popular_items(&c, 1, PopularKind::Referrers, 0).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].count, 500);
+        assert_eq!(top_referrers(&c), [("hn".to_owned(), 500)]);
+    }
+
+    /// Ten views a day for sixty days. The rolling count climbs to 140 and
+    /// then never moves, because each day's new views replace the ones that
+    /// expire; the all-time figure has to keep climbing regardless.
+    #[test]
+    fn a_steady_referrer_keeps_adding_up_after_its_rolling_count_levels_off() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        for day in 0..60 {
+            let rolling = 10 * (day + 1).min(14);
+            seed_referrer(&c, &days_ago(59 - day), "steady", rolling, 1);
+        }
+        // One spike that is larger than any rolling count above.
+        seed_referrer(&c, &days_ago(30), "spike", 500, 1);
+
+        let top = top_referrers(&c);
+        assert_eq!(top[0].0, "steady", "{top:?}");
+        // Never above the 600 real views, and short only by the day the
+        // 15-day step leaves between one window and the next.
+        assert_eq!(top, [("steady".into(), 560), ("spike".into(), 500)]);
+    }
+
+    /// Days nobody read, or on which the key fell out of GitHub's top ten,
+    /// lose the views only they could have shown and never invent any.
+    #[test]
+    fn missed_days_leave_an_all_time_count_short_but_never_too_high() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        // Windows 14 days apart can share a day, so the second only replaces
+        // the first; 15 apart they cannot, so they add up.
+        seed_referrer(&c, &days_ago(40), "overlapping", 100, 1);
+        seed_referrer(&c, &days_ago(26), "overlapping", 90, 1);
+        seed_referrer(&c, &days_ago(40), "disjoint", 100, 1);
+        seed_referrer(&c, &days_ago(25), "disjoint", 90, 1);
+        // Ten a day from forty days ago, read only every tenth day.
+        for (n, rolling) in [(31, 100), (21, 140), (11, 140), (1, 140)] {
+            seed_referrer(&c, &days_ago(n), "sparse", rolling, 1);
+        }
+        assert_eq!(
+            top_referrers(&c),
+            [
+                ("sparse".into(), 280), // two whole windows, of 400 real views
+                ("disjoint".into(), 190),
+                ("overlapping".into(), 100),
+            ]
+        );
     }
 
     #[test]
     fn popular_dead_key_keeps_its_first_count_and_stops_there() {
-        // A referrer seen once, 200 days ago: its single delta is its full
-        // rolling count (baseline-from-zero). All-time it stays listed at
-        // exactly that value, so a live key that accumulates past it outranks
-        // it — a dead key is never artificially dominant.
+        // A referrer seen once, 200 days ago, stays listed at exactly the
+        // count it had, so a live key that adds up past it outranks it.
         let c = test_conn();
         seed_repo(&c, 1);
-        c.execute(
-            "INSERT INTO repo_referrers (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-             VALUES (1, ?1, 'dead.example', 40, 4, 40, 4)",
-            [&days_ago(200)],
-        )
-        .unwrap();
-        for n in [2, 1] {
-            c.execute(
-                "INSERT INTO repo_referrers (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-                 VALUES (1, ?1, 'live.example', 30, 3, 30, 3)",
-                [&days_ago(n)],
-            )
-            .unwrap();
+        seed_referrer(&c, &days_ago(200), "dead.example", 40, 4);
+        for n in [16, 1] {
+            seed_referrer(&c, &days_ago(n), "live.example", 30, 3);
         }
-        let items = popular_items(&c, 1, PopularKind::Referrers, 0).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].name, "live.example");
-        assert_eq!(items[0].count, 60); // 30 + 30 accumulated
-        assert_eq!(items[1].name, "dead.example");
-        assert_eq!(items[1].count, 40); // its only delta, forever
+        assert_eq!(
+            top_referrers(&c),
+            [("live.example".into(), 60), ("dead.example".into(), 40)]
+        );
     }
 
     #[test]
-    fn popular_items_caps_the_row_count() {
-        // 25 referrers seeded with counts 1..=25 -> 20 rows back, and they
-        // are the 20 busiest (counts 6..=25), not an arbitrary twenty.
+    fn a_path_shows_its_newest_title_not_its_alphabetically_last_one() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        for (n, title) in [(3, Some("Zeta old")), (2, Some("Alpha new")), (1, None)] {
+            let row = PopularDay {
+                name: "/docs".into(),
+                title: title.map(str::to_owned),
+                count: 5,
+                uniques: 1,
+            };
+            upsert_paths(&c, 1, &days_ago(n), &[row]).unwrap();
+        }
+        let items = popular_items(&c, 1, PopularKind::Paths).unwrap();
+        // The newest row carries no title, which is "not read", not "none".
+        assert_eq!(items[0].title.as_deref(), Some("Alpha new"));
+    }
+
+    #[test]
+    fn popular_items_caps_the_row_count_and_orders_ties_by_name() {
+        // Counts 1..=25 plus a second 25: 20 rows back, and they are the 20
+        // busiest (counts 7..=25), not an arbitrary twenty.
         let c = test_conn();
         seed_repo(&c, 1);
         let date = days_ago(1);
         for i in 1..=25 {
-            c.execute(
-                "INSERT INTO repo_referrers (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-                 VALUES (1, ?1, ?2, ?3, 1, ?3, 1)",
-                params![date, format!("ref{i}.example"), i],
-            )
-            .unwrap();
+            seed_referrer(&c, &date, &format!("ref{i}.example"), i, 1);
         }
-        let items = popular_items(&c, 1, PopularKind::Referrers, 0).unwrap();
-        assert_eq!(items.len(), 20);
-        assert_eq!(items[0].count, 25);
-        assert!(items.iter().all(|item| item.count >= 6));
+        seed_referrer(&c, &date, "also25.example", 25, 1);
+        let top = top_referrers(&c);
+        assert_eq!(top.len(), 20);
+        assert_eq!(top[0], ("also25.example".into(), 25));
+        assert_eq!(top[1], ("ref25.example".into(), 25));
+        assert!(top.iter().all(|(_, count)| *count >= 7), "{top:?}");
     }
 
     // ---- coverage for the rest of the public surface -----------------------
@@ -2437,6 +2498,23 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_and_the_dashboard_order_names_without_regard_to_case() {
+        let c = test_conn();
+        for (id, name) in [(1, "octo/Zeta"), (2, "octo/alpha"), (3, "octo/Beta")] {
+            upsert_repo(&c, &named(id, name)).unwrap();
+            set_tracked(&c, id, true).unwrap();
+        }
+        let expected = ["octo/alpha", "octo/Beta", "octo/Zeta"];
+        let picker = known_repos(&c).unwrap();
+        assert_eq!(picker.iter().map(|r| &r.name).collect::<Vec<_>>(), expected);
+        let dashboard = repo_overview(&c).unwrap();
+        assert_eq!(
+            dashboard.iter().map(|r| &r.name).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
     fn record_sync_ok_and_err_and_star_backfill() {
         let c = test_conn();
         seed_repo(&c, 1);
@@ -2501,10 +2579,44 @@ mod tests {
         assert_eq!(overview[0].event_count, 1);
     }
 
+    /// The views endpoint answered today and `/repos/{name}` did not: the
+    /// newest row holds only traffic, and yesterday's levels are still the
+    /// last known ones.
+    #[test]
+    fn a_newest_row_holding_only_traffic_keeps_the_levels_read_before_it() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        set_tracked(&c, 1, true).unwrap();
+        upsert_stats(
+            &c,
+            1,
+            "2026-08-01",
+            &snap!(stars: Some(100), forks: Some(5), watchers: Some(3), issues: Some(0)),
+        )
+        .unwrap();
+        // Each column carries on its own: this day read only the star count.
+        upsert_stats(&c, 1, "2026-08-02", &snap!(stars: Some(101))).unwrap();
+        upsert_traffic_days(
+            &c,
+            1,
+            TrafficKind::Views,
+            &traffic_days(&[("2026-08-03", 5, 3)]),
+        )
+        .unwrap();
+
+        let row = repo_overview_one(&c, 1).unwrap().unwrap();
+        assert_eq!(row.date.as_deref(), Some("2026-08-03"));
+        assert_eq!(
+            (row.stars, row.forks, row.watchers, row.issues, row.prs),
+            // An observed zero stays zero and a column never read stays unknown.
+            (Some(101), Some(5), Some(3), Some(0), None)
+        );
+    }
+
     #[test]
     fn repo_overview_one_equals_the_all_repos_row() {
-        // The single-repo query filters inside the CTEs rather than after
-        // them; this pins it to the projection the dashboard already renders,
+        // The single-repo query filters inside the events CTE as well as after
+        // it; this pins it to the projection the dashboard already renders,
         // repo by repo, so the two can never drift apart.
         let c = test_conn();
         for id in 1..=3 {
@@ -2841,10 +2953,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         // -3d: the first reading is the baseline, not growth. -2d: a.bin +2,
         // b.bin's first reading adds nothing. -1d: +3 and +4.
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(2), Some(9), Some(9)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(2), Some(7), None]);
     }
 
     #[test]
@@ -2857,10 +2966,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         // The total falls by 995 at -1d, but nobody un-downloaded anything:
         // the five new downloads are the growth.
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(0), Some(5), Some(5)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), None, Some(5), None]);
     }
 
     #[test]
@@ -2871,10 +2977,7 @@ mod tests {
         seed_release_asset(&c, &days_ago(2), "v1", "app-1.0.0.apk", 16);
         seed_release_asset(&c, &days_ago(1), "v1", "app-1.0.0.apk", 18);
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(0), Some(2), Some(2)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(0), Some(2), None]);
     }
 
     #[test]
@@ -2893,7 +2996,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         assert_eq!(
             values(&rows),
-            vec![Some(0), Some(16), Some(16), Some(18), Some(18)]
+            vec![Some(0), Some(16), Some(0), Some(2), None]
         );
     }
 
@@ -2909,10 +3012,7 @@ mod tests {
         seed_uploaded_asset(&c, &days_ago(2), "v1", "app.bin", 3, Some(&new));
         seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", 6, Some(&new));
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(3), Some(6), Some(6)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(3), Some(3), None]);
     }
 
     #[test]
@@ -2926,18 +3026,19 @@ mod tests {
         seed_uploaded_asset(&c, &day, "v1", "old.bin", 400, Some(&old));
         seed_uploaded_asset(&c, &day, "v2", "new.bin", 3, Some(&at(&day, "08:00")));
         let rows = dense_downloads_gained(&c, 1, 3).unwrap();
-        assert_eq!(values(&rows), vec![None, Some(3), Some(3)]);
+        assert_eq!(values(&rows), vec![None, Some(3), None]);
     }
 
     #[test]
-    fn downloads_gained_opens_the_window_on_the_level_before_it() {
+    fn downloads_gained_reads_the_windows_first_gain_against_the_reading_before_it() {
         let c = test_conn();
         seed_repo(&c, 1);
         seed_release_asset(&c, &days_ago(9), "v1", "a.bin", 10);
         seed_release_asset(&c, &days_ago(6), "v1", "a.bin", 14);
         seed_release_asset(&c, &days_ago(1), "v1", "a.bin", 20);
         let rows = dense_downloads_gained(&c, 1, 3).unwrap();
-        assert_eq!(values(&rows), vec![Some(4), Some(10), Some(10)]);
+        // Six since the reading four days before the window opened, not 20.
+        assert_eq!(values(&rows), vec![None, Some(6), None]);
         assert!(dense_downloads_gained(&c, 1, 0).unwrap().is_empty());
     }
 
@@ -3482,9 +3583,9 @@ mod tests {
 
     #[test]
     fn the_feed_and_the_growth_badges_count_the_same_downloads() {
-        // One arithmetic, two surfaces: every day's feed delta is the step in
-        // the badges' running level, whatever the assets did that day — grew,
-        // fell after a re-upload, left, or first appeared.
+        // One arithmetic, two surfaces: every day's feed delta is the gain the
+        // badges add up, whatever the assets did that day — grew, fell after a
+        // re-upload, left, or first appeared.
         let c = test_conn();
         seed_tracked_repo(&c, 1);
         let rows = [
@@ -3503,18 +3604,45 @@ mod tests {
         }
 
         let feed = recent_changes(&c, 7, 20).unwrap();
-        let level = dense_downloads_gained(&c, 1, 7).unwrap();
-        for pair in level.windows(2) {
-            let ((_, before), (date, after)) = (&pair[0], &pair[1]);
-            let step = after.unwrap_or(0) - before.unwrap_or(0);
+        let gained = dense_downloads_gained(&c, 1, 7).unwrap();
+        for (date, gain) in &gained {
             let delta = deltas_on(&feed, date)
                 .iter()
                 .find(|(m, _)| *m == ChangeMetric::Downloads)
                 .map_or(0, |(_, d)| *d);
-            assert_eq!(delta, step, "on {date}: feed {feed:?}, level {level:?}");
+            assert_eq!(delta, gain.unwrap_or(0), "on {date}: feed {feed:?}");
         }
-        // And the arithmetic is not vacuous: +4, +0 (fall), +5 and +6, +8, +1.
-        assert_eq!(values(&level)[6], Some(24));
+        // And the arithmetic is not vacuous. -4 is a fall plus a baseline.
+        assert_eq!(
+            values(&gained),
+            [0, 4, 0, 11, 8, 1]
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The feed reads only from the last reading before its window. An asset
+    /// absent from that one reading and back inside the window still gained
+    /// since the reading it was last in, as the badges say.
+    #[test]
+    fn an_asset_missing_from_the_reading_before_the_window_still_gains_when_it_returns() {
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        seed_release_asset(&c, &days_ago(6), "v1", "a.bin", 10);
+        seed_release_asset(&c, &days_ago(6), "v1", "b.bin", 100);
+        seed_release_asset(&c, &days_ago(4), "v1", "b.bin", 101);
+        seed_release_asset(&c, &days_ago(1), "v1", "a.bin", 15);
+        seed_release_asset(&c, &days_ago(1), "v1", "b.bin", 103);
+
+        let feed = recent_changes(&c, 3, 20).unwrap();
+        assert_eq!(
+            deltas_on(&feed, &days_ago(1)),
+            [(ChangeMetric::Downloads, 7)]
+        );
+        let gained = dense_downloads_gained(&c, 1, 3).unwrap();
+        assert_eq!(values(&gained), vec![None, Some(7), None]);
     }
 
     #[test]
