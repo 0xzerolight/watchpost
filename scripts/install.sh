@@ -203,17 +203,18 @@ DESKTOP_EOF
     if [ "$want_autostart" = "yes" ]; then
         SYSTEMD_DIR="$HOME/.config/systemd/user"
         mkdir -p "$SYSTEMD_DIR"
+        DOCKER_BIN="$(command -v docker)"
+        # No After= on docker.service: a user unit cannot order itself against
+        # system units. Restart=on-failure covers a boot where Docker is later.
         cat > "$SYSTEMD_DIR/watchpost.service" << SERVICE_EOF
 [Unit]
 Description=watchpost - self-hosted GitHub repo metrics
-After=network-online.target docker.service
-Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=/usr/bin/docker compose up
-ExecStop=/usr/bin/docker compose down
+ExecStart=${DOCKER_BIN} compose up
+ExecStop=${DOCKER_BIN} compose down
 Restart=on-failure
 RestartSec=10
 
