@@ -29,6 +29,9 @@ pub const SYNC_INTERVAL_KEY: &str = "sync_interval";
 /// Settings key holding the page the root opens on.
 pub const LANDING_PAGE_KEY: &str = "landing_page";
 
+/// Settings key holding the repo page charts that are switched off.
+pub const HIDDEN_CHARTS_KEY: &str = "hidden_charts";
+
 /// Read one setting. `None` means the key was never written — not an error.
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
     conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {

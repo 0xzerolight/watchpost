@@ -18,14 +18,15 @@ use chrono_tz::Tz;
 use maud::{Html, html};
 use tracing::warn;
 
+use crate::charts;
 use crate::collector;
 use crate::csrf::CsrfToken;
 use crate::db::queries;
 use crate::errors::AppError;
 use crate::landing::{self, LandingPage};
 use crate::routes::html::settings::{
-    ScheduleView, landing_panel, picker_loading, repos_picker, save_notice, schedule_panel,
-    sync_status_fragment, token_panel,
+    ScheduleView, charts_panel, landing_panel, picker_loading, repos_picker, save_notice,
+    schedule_panel, sync_status_fragment, token_panel,
 };
 use crate::routes::html::{
     NavItem, Notice, base, future_timestamp, get_hx_target, page_header, plural,
@@ -51,13 +52,14 @@ pub async fn settings_page(
     // other way round it would show the old rows beside a finished sync, with
     // nothing left to refresh them.
     let status = current_status(&state);
-    let (repos, interval, landing_raw) = state
+    let (repos, interval, landing_raw, hidden_raw) = state
         .db
         .call(|c| {
             Ok((
                 queries::known_repos(c)?,
                 queries::get_setting(c, queries::SYNC_INTERVAL_KEY)?,
                 queries::get_setting(c, queries::LANDING_PAGE_KEY)?,
+                queries::get_setting(c, queries::HIDDEN_CHARTS_KEY)?,
             ))
         })
         .await?;
@@ -87,6 +89,10 @@ pub async fn settings_page(
                 section {
                     h2 { "Start page" }
                     (landing_panel(landing::resolve(landing_raw.as_deref()), None))
+                }
+                section {
+                    h2 { "Charts" }
+                    (charts_panel(&charts::resolve(hidden_raw.as_deref()), None))
                 }
                 section {
                     h2 { "Sync" }
@@ -350,6 +356,43 @@ pub async fn settings_landing(State(state): State<Arc<AppState>>, body: String) 
     // handler re-resolves: a write that did not land must not come back looking
     // as though it had.
     landing_panel_now(&state, Some((Notice::Success, "Saved.".to_owned()))).await
+}
+
+/// POST /settings/charts — save which optional charts the repo page shows.
+///
+/// Every outcome is the same swapped panel, as for the start page. A value that
+/// names no chart cannot come from this form, so nothing is written; unlike an
+/// unknown start page it is said out loud, because the reader sees the boxes
+/// they just changed go back. A write that failed keeps the boxes as submitted,
+/// so the reader can press Save again rather than tick them again.
+pub async fn settings_charts(State(state): State<Arc<AppState>>, body: String) -> Html {
+    let Some(hidden) = charts::hidden_by_form(&body) else {
+        warn!("ignoring a chart selection that names an unknown chart");
+        let text = "Nothing was saved: this page is out of date. Reload it and try again.";
+        return charts_panel(
+            &charts::hidden_now(&state).await,
+            Some((Notice::Error, text.to_owned())),
+        );
+    };
+
+    let setting = charts::to_setting(&hidden);
+    if let Err(e) = state
+        .db
+        .call(move |c| queries::set_setting(c, queries::HIDDEN_CHARTS_KEY, &setting))
+        .await
+    {
+        warn!(error = %e, "saving the chart selection failed");
+        return charts_panel(
+            &hidden,
+            Some((Notice::Error, "Could not save the charts.".to_owned())),
+        );
+    }
+
+    // Re-read rather than echoed, as the start page is.
+    charts_panel(
+        &charts::hidden_now(&state).await,
+        Some((Notice::Success, "Saved.".to_owned())),
+    )
 }
 
 /// The schedule panel as the install currently stands.

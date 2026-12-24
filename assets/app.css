@@ -71,7 +71,8 @@
    * the card surface.
    *
    * Every primary chart series wears one accent, `--wp-marker-0`, whatever it
-   * measures, and the secondary line (uniques) wears `--wp-chart-tick`; slot 0
+   * measures. The secondary line (uniques) wears `--wp-chart-tick`, and so do
+   * open issues and open PRs, where more is neither good nor bad. Slot 0
    * belongs to data, and the kind hash spreads event kinds over slots 1 to 7.
    * Slot 3 (yellow) sits below 3:1 on white and magenta (4) is shy of it in
    * light mode; as kind colours only, the chip label and the tooltip line
@@ -350,6 +351,40 @@
 
 .wp-kpi-caption {
   color: var(--pico-muted-color, #6b7280);
+}
+
+/*
+ * The optional metrics (src/charts.rs): the same tile at half the height, name
+ * and figure on one line, so four more of them read as a footnote to the row
+ * above and not as four more headlines. `auto-fill`, because a single tile
+ * stretched across the page would outweigh the main row.
+ */
+.wp-kpis:has(+ .wp-kpis-more) {
+  margin-bottom: var(--wp-space-3);
+}
+
+.wp-kpis-more {
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+}
+
+.wp-kpis-more > .wp-kpi {
+  flex-flow: row wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: var(--wp-space-2);
+}
+
+.wp-kpis-more .wp-kpi-value {
+  font-size: var(--wp-text-figure-sm);
+}
+
+.wp-kpis-more .wp-kpi-foot {
+  flex-basis: 100%;
+}
+
+/* More open issues is not good news and fewer is not bad: plain ink. */
+.wp-kpi-neutral :is(.wp-delta-up, .wp-delta-down) {
+  color: inherit;
 }
 
 /*

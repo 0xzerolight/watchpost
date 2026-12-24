@@ -11,6 +11,7 @@ use super::ui::{
     Notice, Placement, announced, empty_state, error_glyph, field, future_timestamp, notice,
     plural, spinner, swapped_notice, table_wrap, timestamp,
 };
+use crate::charts::{OPTIONAL_CHARTS, OptionalChart};
 use crate::config::TokenSource;
 use crate::landing::{LANDING_PAGES, LandingPage};
 use crate::schedule::{Resolved, Schedule, ScheduleSource};
@@ -148,7 +149,7 @@ pub fn token_form(form: &TokenForm, error: Option<&str>) -> Html {
 /// the panel swaps `outerHTML`, so a change-triggered save would delete the
 /// element being interacted with — and a keyboard user arrowing through the
 /// options fires `change` per keystroke, which is one POST and one destroyed
-/// element each. The other three panels save on a deliberate press too, and
+/// element each. The other panels save on a deliberate press too, and
 /// the success notice is the confirmation.
 ///
 /// There is no "use the default" button, which [`schedule_panel`] needs: a
@@ -182,6 +183,50 @@ pub fn landing_panel(selected: LandingPage, msg: Option<(Notice, String)>) -> Ht
                 div class="wp-actions" {
                     button type="submit" id="landing-save" { "Save start page" }
                     (spinner("landing-spinner"))
+                }
+            }
+        }
+    }
+}
+
+/// The section that switches the optional repo page charts on and off.
+///
+/// One box per chart, ticked when it shows. Behind a Save button for the
+/// reason [`landing_panel`] gives. `hidden` is what the caller wants rendered:
+/// the stored choice, or the submitted one when it could not be saved.
+///
+/// The hint says that collection goes on, because "off" on a settings page
+/// next to a sync schedule reads as "stop fetching this".
+pub fn charts_panel(hidden: &[OptionalChart], msg: Option<(Notice, String)>) -> Html {
+    html! {
+        div id="charts-panel" tabindex="-1" {
+            @if let Some((kind, text)) = msg {
+                (swapped_notice(kind, html! { (text) }))
+            }
+            form hx-post="/settings/charts"
+                hx-target="#charts-panel"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button[type=submit]"
+                hx-indicator="#charts-spinner"
+                method="post"
+                action="/settings/charts" {
+                fieldset aria-describedby="settings-charts-hint" {
+                    legend { "Also show on repository pages" }
+                    @for chart in OPTIONAL_CHARTS {
+                        label {
+                            input type="checkbox" id=(format!("settings-chart-{}", chart.slug()))
+                                name="chart" value=(chart.slug())
+                                checked[!hidden.contains(&chart)];
+                            (chart.label())
+                        }
+                    }
+                }
+                small id="settings-charts-hint" class="wp-muted" {
+                    "Unticking one only hides it: every sync still collects the numbers."
+                }
+                div class="wp-actions" {
+                    button type="submit" id="charts-save" { "Save charts" }
+                    (spinner("charts-spinner"))
                 }
             }
         }
@@ -915,6 +960,7 @@ mod tests {
                 landing_panel(LandingPage::Repos, None),
                 &["landing-save"],
             ),
+            ("charts-panel", charts_panel(&[], None), &["charts-save"]),
             (
                 "schedule-panel",
                 schedule_panel(&schedule, Tz::UTC),
@@ -950,6 +996,7 @@ mod tests {
         for out in [
             token_panel(&slot(TokenSource::Database), saved()),
             landing_panel(LandingPage::Repos, saved()),
+            charts_panel(&[], saved()),
             schedule_panel(&schedule, Tz::UTC),
         ] {
             let out = out.into_string();
@@ -984,6 +1031,34 @@ mod tests {
                 "{out}"
             );
         }
+    }
+
+    #[test]
+    fn a_hidden_chart_is_the_one_box_left_unticked() {
+        let out = charts_panel(&[OptionalChart::Watchers], None).into_string();
+        for chart in OPTIONAL_CHARTS {
+            let ticked = format!(
+                r#"value="{}" checked>{}</label>"#,
+                chart.slug(),
+                chart.label()
+            );
+            assert_eq!(
+                out.contains(&ticked),
+                chart != OptionalChart::Watchers,
+                "{chart:?}: {out}"
+            );
+        }
+        assert_eq!(out.matches(r#"type="checkbox""#).count(), 4, "{out}");
+        // The switch must not read as one that stops the collection.
+        assert!(
+            out.contains("every sync still collects the numbers"),
+            "{out}"
+        );
+        assert!(
+            out.contains(r##"hx-indicator="#charts-spinner""##)
+                && out.contains(r#"<span id="charts-spinner" class="htmx-indicator"#),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1455,6 +1530,7 @@ mod tests {
             token_panel(&slot(TokenSource::Database), None),
             token_panel(&slot(TokenSource::Unset), None),
             landing_panel(LandingPage::Repos, None),
+            charts_panel(&[], None),
             schedule_panel(&schedule, Tz::UTC),
             repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC),
         ];
@@ -1467,7 +1543,7 @@ mod tests {
                 assert_eq!(attr(tag, "action"), Some(hx), "{tag}");
             }
         }
-        assert_eq!(seen, 5, "every form was checked");
+        assert_eq!(seen, 6, "every form was checked");
     }
 
     /// Sorted by name alone, the tracked set could not be read off a 26-row
