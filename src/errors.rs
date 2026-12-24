@@ -152,6 +152,21 @@ impl axum::response::IntoResponse for AppError {
 pub enum ConfigError {
     #[error("bad value for {var}: {msg}")]
     BadValue { var: String, msg: String },
+    /// Carries the position only: `dotenvy`'s own message quotes the line, and
+    /// the line can be the token.
+    #[error(
+        "{path}: line {line} could not be read as VARIABLE=value, so it and every setting after it \
+         were not loaded; a value with spaces needs quotes"
+    )]
+    EnvFileLine {
+        path: std::path::PathBuf,
+        line: usize,
+    },
+    #[error("{path}: {kind}, so its settings were not loaded")]
+    EnvFileUnread {
+        path: std::path::PathBuf,
+        kind: std::io::ErrorKind,
+    },
 }
 
 #[cfg(test)]

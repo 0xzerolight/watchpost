@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono_tz::Tz;
 use url::Url;
@@ -54,6 +54,60 @@ pub struct Config {
     /// day keys and the schedule are deliberately not affected, for the reason
     /// [`Config::cron_schedule`] gives.
     pub timezone: Tz,
+}
+
+/// Load the nearest `.env`, from the working directory upwards, into the
+/// environment. No file at all is the normal case and not an error.
+///
+/// The search is done here rather than by `dotenvy::dotenv`, which says neither
+/// which file it read nor where in it the parse failed, and a warning that
+/// names neither leaves the reader with nothing to fix.
+pub fn load_dotenv() -> Result<(), ConfigError> {
+    let found = env::current_dir().ok().and_then(|dir| {
+        dir.ancestors()
+            .map(|d| d.join(".env"))
+            .find(|p| p.is_file())
+    });
+    match found {
+        Some(path) => load_env_file(&path),
+        None => Ok(()),
+    }
+}
+
+/// Load `path`, keeping any variable the environment already sets.
+///
+/// `dotenvy` stops at the first line it cannot parse, so every setting after
+/// it is lost as well: that is what the error has to say. Its own text is
+/// never repeated, because it quotes the line, and the line can be the token.
+fn load_env_file(path: &Path) -> Result<(), ConfigError> {
+    use dotenvy::Error;
+
+    dotenvy::from_path(path).or_else(|e| match e {
+        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Error::Io(io) => Err(ConfigError::EnvFileUnread {
+            path: path.to_owned(),
+            kind: io.kind(),
+        }),
+        _ => Err(ConfigError::EnvFileLine {
+            path: path.to_owned(),
+            line: first_bad_line(&std::fs::read_to_string(path).unwrap_or_default()),
+        }),
+    })
+}
+
+/// The 1-based number of the line `dotenvy` stops at.
+///
+/// Its error carries an offset within the line but not which line it was. A
+/// quoted value can span lines, so parsing each line alone would blame the
+/// middle of a good one; the line after the longest prefix that still parses
+/// is the one that broke it.
+fn first_bad_line(text: &str) -> usize {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    (1..=lines.len())
+        .rev()
+        .find(|&n| dotenvy::from_read_iter(lines[..n].concat().as_bytes()).all(|item| item.is_ok()))
+        .unwrap_or(0)
+        + 1
 }
 
 const API_BASE_VAR: &str = "WATCHPOST_GITHUB_API_BASE";
@@ -212,6 +266,77 @@ fn parse_api_base(raw: &str) -> Result<Url, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every assignment `.env.example` suggests, with its comment mark removed.
+    fn example_assignments() -> String {
+        include_str!("../.env.example")
+            .lines()
+            .map(|line| line.trim_start_matches('#'))
+            .filter(|line| line.starts_with("WATCHPOST_") || line.starts_with('P'))
+            .filter(|line| line.contains('='))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    /// The unquoted cron example broke its own file: uncommenting it lost every
+    /// setting below it.
+    #[test]
+    fn every_line_the_example_env_file_suggests_parses() {
+        let text = example_assignments();
+        let parsed: Vec<(String, String)> = dotenvy::from_read_iter(text.as_bytes())
+            .collect::<Result<_, _>>()
+            .expect("an example line does not parse");
+
+        assert_eq!(parsed.len(), text.lines().count(), "{text}");
+        assert!(
+            parsed.contains(&("WATCHPOST_CRON".to_owned(), DEFAULT_CRON.to_owned())),
+            "{parsed:?}"
+        );
+    }
+
+    /// Runs `load_env_file` over `text` with the variables it may set scoped
+    /// to the call, and returns what `WATCHPOST_TZ` ended up as.
+    fn load(text: &str) -> (Result<(), ConfigError>, Option<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, text).unwrap();
+        temp_env::with_vars_unset(["WATCHPOST_GITHUB_TOKEN", "WATCHPOST_CRON", TZ_VAR], || {
+            (load_env_file(&path), var(TZ_VAR))
+        })
+    }
+
+    #[test]
+    fn a_malformed_env_file_names_its_line_and_never_quotes_it() {
+        let (result, tz) = load(
+            "# comment\nWATCHPOST_GITHUB_TOKEN=ghp_SECRET one two\nWATCHPOST_TZ=Europe/Madrid\n",
+        );
+        let err = result.expect_err("an unquoted value with spaces does not parse");
+
+        let text = err.to_string();
+        assert!(text.contains(".env"), "{text}");
+        assert!(text.contains("line 2 "), "{text}");
+        assert!(text.contains("after it"), "{text}");
+        assert!(!text.contains("ghp_SECRET"), "the token leaked: {text}");
+        assert_eq!(tz, None, "the message must be true: nothing after it loads");
+    }
+
+    #[test]
+    fn a_quoted_value_over_several_lines_is_not_mistaken_for_the_bad_line() {
+        let text = "WATCHPOST_LOG=\"a\nb\nc\"\n\nWATCHPOST_CRON=0 5 * * * *\nWATCHPOST_TZ=UTC\n";
+        assert_eq!(first_bad_line(text), 5);
+    }
+
+    #[test]
+    fn a_well_formed_env_file_loads_and_an_absent_one_is_not_an_error() {
+        let (result, tz) =
+            load("WATCHPOST_CRON=\"0 5 * * * *\" # cron\nWATCHPOST_TZ=Europe/Madrid\n");
+        result.unwrap();
+        assert_eq!(tz.as_deref(), Some("Europe/Madrid"));
+
+        let dir = tempfile::tempdir().unwrap();
+        load_env_file(&dir.path().join(".env")).unwrap();
+    }
+
     fn base_env() -> Vec<(&'static str, Option<&'static str>)> {
         vec![("WATCHPOST_GITHUB_TOKEN", Some("ghp_test1234"))]
     }
