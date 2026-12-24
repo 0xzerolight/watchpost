@@ -113,7 +113,7 @@ impl Harness {
             .clone()
             .oneshot(
                 Request::post(uri)
-                    .header("cookie", format!("wp_csrf={token}"))
+                    .header("cookie", format!("wp_csrf_http={token}"))
                     .header("x-csrf-token", token)
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(body.to_owned()))
@@ -129,14 +129,14 @@ impl Harness {
         assert_eq!(resp.status(), StatusCode::OK);
         resp.headers()
             .get("set-cookie")
-            .expect("first visit must set wp_csrf")
+            .expect("first visit must set wp_csrf_http")
             .to_str()
             .unwrap()
             .split(';')
             .next()
             .unwrap()
             .trim()
-            .strip_prefix("wp_csrf=")
+            .strip_prefix("wp_csrf_http=")
             .unwrap()
             .to_owned()
     }
@@ -447,7 +447,7 @@ async fn discover_without_csrf_is_403_and_never_calls_github() {
         .clone()
         .oneshot(
             Request::post("/settings/discover")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from(""))
                 .unwrap(),
@@ -763,7 +763,7 @@ async fn csrf_enforced_on_settings_posts() {
             .clone()
             .oneshot(
                 Request::post(uri)
-                    .header("cookie", format!("wp_csrf={TOKEN}"))
+                    .header("cookie", format!("wp_csrf_http={TOKEN}"))
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from("tracked=1"))
                     .unwrap(),
@@ -1201,7 +1201,7 @@ async fn replacing_the_token_without_csrf_is_rejected() {
         .clone()
         .oneshot(
             Request::post("/settings/token")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from("token=ghp_forged"))
                 .unwrap(),
@@ -1507,7 +1507,7 @@ async fn saving_the_start_page_without_csrf_is_rejected() {
         .clone()
         .oneshot(
             Request::post("/settings/landing")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(Body::from("page=analytics"))
                 .unwrap(),

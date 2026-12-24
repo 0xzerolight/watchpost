@@ -142,7 +142,7 @@ async fn a_csrf_rejection_is_decorated_too() {
     let resp = app()
         .oneshot(
             Request::post("/sync")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )

@@ -35,14 +35,14 @@ async fn body_string(resp: axum::response::Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-/// `wp_csrf=<token>; Path=/; SameSite=Lax; Max-Age=…` → `<token>`.
+/// `wp_csrf_http=<token>; Path=/; SameSite=Lax; Max-Age=…` → `<token>`.
 fn token_from_set_cookie(header: &str) -> &str {
     header
         .split(';')
         .next()
         .unwrap()
         .trim()
-        .strip_prefix("wp_csrf=")
+        .strip_prefix("wp_csrf_http=")
         .unwrap()
 }
 
@@ -57,11 +57,11 @@ async fn get_sets_cookie() {
     let cookie = resp
         .headers()
         .get("set-cookie")
-        .expect("first GET must set wp_csrf")
+        .expect("first GET must set wp_csrf_http")
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(cookie.starts_with("wp_csrf="), "cookie was {cookie}");
+    assert!(cookie.starts_with("wp_csrf_http="), "cookie was {cookie}");
     assert!(cookie.contains("Path=/"), "cookie was {cookie}");
     assert!(cookie.contains("SameSite=Lax"), "cookie was {cookie}");
     // Thirty days, so the token outlives the browser session that minted it.
@@ -98,7 +98,7 @@ async fn minted_cookie(forwarded_proto: Option<&str>) -> String {
         .unwrap();
     resp.headers()
         .get("set-cookie")
-        .expect("first GET must set wp_csrf")
+        .expect("first GET must set wp_csrf_http")
         .to_str()
         .unwrap()
         .to_owned()
@@ -109,7 +109,10 @@ async fn secure_flag_tracks_forwarded_proto() {
     // Plain HTTP — a Secure cookie would simply never come back.
     for proto in [None, Some("http"), Some("http, https")] {
         let cookie = minted_cookie(proto).await;
-        assert!(cookie.starts_with("wp_csrf="), "{proto:?} gave {cookie}");
+        assert!(
+            cookie.starts_with("wp_csrf_http="),
+            "{proto:?} gave {cookie}"
+        );
         assert!(!cookie.contains("Secure"), "{proto:?} gave {cookie}");
     }
     // Only the first hop's scheme counts, and it is matched case-insensitively.
@@ -153,18 +156,18 @@ async fn https_and_plain_http_keep_separate_cookies() {
     assert_eq!(
         post_over(
             "https",
-            &format!("wp_csrf={OTHER_TOKEN}; __Secure-wp_csrf={TOKEN}")
+            &format!("wp_csrf_http={OTHER_TOKEN}; __Secure-wp_csrf={TOKEN}")
         )
         .await,
         StatusCode::OK
     );
     assert_eq!(
-        post_over("http", &format!("wp_csrf={TOKEN}")).await,
+        post_over("http", &format!("wp_csrf_http={TOKEN}")).await,
         StatusCode::OK
     );
     // A cookie planted over plain HTTP does not authorise an HTTPS request.
     assert_eq!(
-        post_over("https", &format!("wp_csrf={TOKEN}")).await,
+        post_over("https", &format!("wp_csrf_http={TOKEN}")).await,
         StatusCode::FORBIDDEN
     );
 }
@@ -174,7 +177,10 @@ async fn get_with_existing_cookie_does_not_reset_it() {
     let resp = app()
         .oneshot(
             Request::get("/")
-                .header("cookie", format!("other=1; wp_csrf={TOKEN}; another=2"))
+                .header(
+                    "cookie",
+                    format!("other=1; wp_csrf_http={TOKEN}; another=2"),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -188,13 +194,13 @@ async fn get_with_existing_cookie_does_not_reset_it() {
 
 #[tokio::test]
 async fn malformed_cookie_on_get_is_replaced() {
-    // A truncated or foreign `wp_csrf` is treated as no cookie at all: keeping
+    // A truncated or foreign `wp_csrf_http` is treated as no cookie at all: keeping
     // it would leave the session unable to POST, with no way back.
     for junk in ["abc123", "", &TOKEN[..63], &TOKEN.to_uppercase()] {
         let resp = app()
             .oneshot(
                 Request::get("/")
-                    .header("cookie", format!("wp_csrf={junk}"))
+                    .header("cookie", format!("wp_csrf_http={junk}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -223,7 +229,7 @@ async fn post_with_malformed_cookie_403() {
     let resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", "wp_csrf=abc123")
+                .header("cookie", "wp_csrf_http=abc123")
                 .header("x-csrf-token", "abc123")
                 .body(Body::empty())
                 .unwrap(),
@@ -239,7 +245,7 @@ async fn post_without_header_403() {
     let resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -269,7 +275,7 @@ async fn post_with_matching_token_200() {
     let resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("x-csrf-token", TOKEN)
                 .body(Body::empty())
                 .unwrap(),
@@ -286,7 +292,7 @@ async fn post_mismatched_403() {
     let resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("x-csrf-token", OTHER_TOKEN)
                 .body(Body::empty())
                 .unwrap(),
@@ -303,7 +309,7 @@ async fn post_with_prefix_token_403() {
     let resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .header("x-csrf-token", &TOKEN[..32])
                 .body(Body::empty())
                 .unwrap(),
@@ -344,7 +350,7 @@ async fn first_visit_flow() {
     let post_resp = app()
         .oneshot(
             Request::post("/act")
-                .header("cookie", format!("wp_csrf={cookie_token}"))
+                .header("cookie", format!("wp_csrf_http={cookie_token}"))
                 .header("x-csrf-token", &body_token)
                 .body(Body::empty())
                 .unwrap(),

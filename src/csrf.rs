@@ -20,13 +20,19 @@
 //! spoke HTTPS, because setting it unconditionally would make the cookie
 //! invisible to a plain-HTTP deployment and break every POST there.
 //!
-//! The two schemes use two names, `__Secure-wp_csrf` over HTTPS and `wp_csrf`
-//! otherwise, chosen by [`cookie_name`] alone. An instance is often reachable
-//! both ways on one hostname, and cookies are shared across the schemes: a
-//! browser neither sends a `Secure` cookie over plain HTTP nor lets plain HTTP
-//! overwrite it. Under one name, a single HTTPS visit therefore refused every
-//! plain-HTTP POST for the cookie's whole lifetime. The `__Secure-` prefix also
-//! makes the browser itself refuse that name from an insecure origin.
+//! The two schemes use two names, `__Secure-wp_csrf` over HTTPS and
+//! `wp_csrf_http` otherwise, chosen by [`cookie_name`] alone. An instance is
+//! often reachable both ways on one hostname, and cookies are shared across the
+//! schemes: a browser neither sends a `Secure` cookie over plain HTTP nor lets
+//! plain HTTP overwrite it. Under one name, a single HTTPS visit therefore
+//! refused every plain-HTTP POST for the cookie's whole lifetime. The
+//! `__Secure-` prefix also makes the browser itself refuse that name from an
+//! insecure origin.
+//!
+//! Neither name is the bare `wp_csrf` that releases up to 1.5.0 set for both
+//! schemes. A browser that visited one of those over HTTPS still holds it as a
+//! `Secure` cookie for up to 30 days, and plain HTTP can neither send nor
+//! replace it, so reusing the name there would keep that browser locked out.
 //!
 //! Only a cookie shaped like one this module minted (64 lowercase hex) is
 //! honoured. On a safe request anything else is replaced, on an unsafe one it
@@ -57,7 +63,7 @@ use crate::errors::AppError;
 use crate::routes::security::is_html;
 
 /// Name of the double-submit cookie when the browser spoke plain HTTP.
-pub const CSRF_COOKIE: &str = "wp_csrf";
+pub const CSRF_COOKIE: &str = "wp_csrf_http";
 /// Name of the double-submit cookie when the browser spoke HTTPS.
 pub const SECURE_CSRF_COOKIE: &str = "__Secure-wp_csrf";
 /// Header that must echo the cookie value on unsafe methods.
@@ -133,7 +139,7 @@ fn forwarded_https(headers: &HeaderMap) -> bool {
 ///
 /// Reading and writing both ask here, so the cookie a page sets is always the
 /// one its POST is checked against. Accepting either name on the read path was
-/// rejected: over HTTPS it would honour a `wp_csrf` planted from plain HTTP.
+/// rejected: over HTTPS it would honour a `wp_csrf_http` planted from plain HTTP.
 fn cookie_name(headers: &HeaderMap) -> &'static str {
     if forwarded_https(headers) {
         SECURE_CSRF_COOKIE
@@ -216,23 +222,31 @@ mod tests {
 
     #[test]
     fn cookie_value_picks_the_named_pair() {
-        let headers = headers("a=1; wp_csrf=deadbeef; b=2");
+        let headers = headers("a=1; wp_csrf_http=deadbeef; b=2");
         assert_eq!(cookie_value(&headers, CSRF_COOKIE), Some("deadbeef"));
         assert_eq!(cookie_value(&headers, "missing"), None);
     }
 
     #[test]
     fn cookie_value_ignores_prefix_collisions() {
-        let headers = headers("xwp_csrf=nope; wp_csrf_other=nope2; __Secure-wp_csrf=nope3");
+        let headers = headers(
+            "xwp_csrf_http=nope; wp_csrf_http_other=nope2; __Secure-wp_csrf=nope3; wp_csrf=old",
+        );
         assert_eq!(cookie_value(&headers, CSRF_COOKIE), None);
+    }
+
+    #[test]
+    fn the_plain_http_name_is_not_the_one_older_releases_set_as_secure() {
+        assert_ne!(CSRF_COOKIE, "wp_csrf");
+        assert_ne!(SECURE_CSRF_COOKIE, "wp_csrf");
     }
 
     #[test]
     fn each_scheme_has_its_own_cookie_name() {
         let mut headers = HeaderMap::new();
-        assert_eq!(cookie_name(&headers), "wp_csrf");
+        assert_eq!(cookie_name(&headers), "wp_csrf_http");
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
-        assert_eq!(cookie_name(&headers), "wp_csrf");
+        assert_eq!(cookie_name(&headers), "wp_csrf_http");
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert_eq!(cookie_name(&headers), "__Secure-wp_csrf");
     }

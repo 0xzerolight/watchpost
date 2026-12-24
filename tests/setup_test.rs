@@ -127,7 +127,7 @@ impl Harness {
             .clone()
             .oneshot(
                 Request::post(uri)
-                    .header("cookie", format!("wp_csrf={TOKEN}"))
+                    .header("cookie", format!("wp_csrf_http={TOKEN}"))
                     .header("x-csrf-token", TOKEN)
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(body.to_owned()))
@@ -143,7 +143,7 @@ impl Harness {
             .clone()
             .oneshot(
                 Request::post(uri)
-                    .header("cookie", format!("wp_csrf={TOKEN}"))
+                    .header("cookie", format!("wp_csrf_http={TOKEN}"))
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(body.to_owned()))
                     .unwrap(),

@@ -549,8 +549,8 @@ async fn the_repositories_page_renders_the_base_layout() {
         .next()
         .unwrap()
         .trim()
-        .strip_prefix("wp_csrf=")
-        .expect("first visit must set wp_csrf")
+        .strip_prefix("wp_csrf_http=")
+        .expect("first visit must set wp_csrf_http")
         .to_owned();
     assert_eq!(cookie_token.len(), 64);
 
@@ -676,7 +676,10 @@ async fn only_a_page_sets_the_csrf_cookie() {
     }
     for uri in ["/repos", "/settings", "/analytics"] {
         let resp = get(uri).await;
-        assert!(header(&resp, "set-cookie").starts_with("wp_csrf="), "{uri}");
+        assert!(
+            header(&resp, "set-cookie").starts_with("wp_csrf_http="),
+            "{uri}"
+        );
     }
 }
 
@@ -685,7 +688,7 @@ async fn the_repositories_page_reuses_an_existing_token() {
     let resp = app()
         .oneshot(
             Request::get("/repos")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )
