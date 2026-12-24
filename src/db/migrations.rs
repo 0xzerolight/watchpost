@@ -13,7 +13,7 @@ pub type Migration = fn(&rusqlite::Transaction) -> Result<(), DbError>;
 /// `user_version` in a single transaction, and an older binary refuses the
 /// database from then on.
 pub const MIGRATIONS: &[Migration] = &[
-    migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5, migrate_v6,
+    migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5, migrate_v6, migrate_v7,
 ];
 
 /// Run all pending migrations against `conn`, bringing `PRAGMA user_version`
@@ -236,6 +236,27 @@ DROP INDEX idx_events_kind;",
     Ok(())
 }
 
+/// v7 — the releases GitHub lists for each repo, for the timeline.
+///
+/// `release_assets` could not answer for them: it holds no publish date and no
+/// link, and a release without assets has no row there at all. This table is
+/// GitHub's current list and not a history, so each read replaces a repo's rows
+/// (see `queries::replace_releases`) and a deleted release leaves. Copying
+/// releases into `events` was rejected: the copies would have to be kept in
+/// step with GitHub and with the user's edits to them.
+fn migrate_v7(tx: &rusqlite::Transaction) -> Result<(), DbError> {
+    tx.execute_batch(
+        "CREATE TABLE releases (
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  id INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  tag TEXT NOT NULL, name TEXT, url TEXT,
+  prerelease INTEGER NOT NULL,
+  PRIMARY KEY (repo_id, id));",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +454,21 @@ mod tests {
         ] {
             assert!(!names.iter().any(|n| n == gone), "{gone}: {names:?}");
         }
+    }
+
+    #[test]
+    fn v7_adds_the_releases_table() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        migrate(&mut c).unwrap();
+        c.execute("INSERT INTO repos (id, name) VALUES (1, 'o/r')", [])
+            .unwrap();
+        // A release that was never named and has no usable link is still one.
+        c.execute(
+            "INSERT INTO releases (repo_id, id, date, tag, prerelease)
+             VALUES (1, 9, '2026-08-19', 'v1', 0)",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

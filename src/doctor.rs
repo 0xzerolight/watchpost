@@ -25,6 +25,7 @@ const TABLES: &[&str] = &[
     "repo_stats",
     "repo_referrers",
     "repo_popular_paths",
+    "releases",
     "release_assets",
     "release_readings",
     "container_pulls",

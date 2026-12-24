@@ -126,6 +126,7 @@ async fn report_lists_schema_version_and_table_counts() {
         "repo_popular_paths",
         "release_assets",
         "release_readings",
+        "releases",
         "container_pulls",
         "events",
         "settings",

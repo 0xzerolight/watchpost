@@ -38,12 +38,13 @@ use crate::db::queries;
 use crate::errors::{AppError, DbError};
 use crate::routes::PathId;
 use crate::routes::html::repo::{
-    EventDraft, EventErrors, EventsView, ImpactSeries, KIND_MAX_CHARS, SHOWN_ROWS, event_form_row,
-    event_impact, event_row, events_section,
+    EventDraft, EventErrors, EventsView, ImpactSeries, KIND_MAX_CHARS, event_form_row,
+    event_impact, event_row, events_section, older_rows,
 };
 use crate::routes::repo::all_window;
 use crate::state::AppState;
-use crate::types::{Event, Metric, NewEvent};
+use crate::timeline;
+use crate::types::{Event, EventSource, Metric, NewEvent};
 
 /// The add and edit forms, which post the same field set.
 ///
@@ -179,13 +180,13 @@ pub async fn event_row_get(
     let index = data
         .events
         .iter()
-        .position(|event| event.id == event_id)
+        .position(|event| event.source == EventSource::Owner && event.id == event_id)
         .ok_or(AppError::NotFound)?;
     let event = &data.events[index];
     Ok(event_row(
         repo_id,
         event,
-        index >= SHOWN_ROWS,
+        older_rows(&data.events)[index],
         event_impact(data.impact(), event, &data.events).as_ref(),
     ))
 }
@@ -234,9 +235,10 @@ fn section_data(conn: &Connection, repo_id: i64) -> Result<SectionData, DbError>
     let window = all_window(conn, repo_id)?;
     let stars = queries::dense_series(conn, repo_id, Metric::Stars, window)?;
     let views = queries::dense_series(conn, repo_id, Metric::ViewsCount, window)?;
+    let events = queries::timeline(conn, repo_id)?;
     Ok(SectionData {
-        events: queries::events_for_repo(conn, repo_id, None)?,
-        kinds: queries::event_kinds(conn, repo_id)?,
+        kinds: timeline::kinds(&events),
+        events,
         labels: stars.iter().map(|(date, _)| date.clone()).collect(),
         stars: stars.into_iter().map(|(_, value)| value).collect(),
         views: views.into_iter().map(|(_, value)| value).collect(),

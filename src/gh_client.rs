@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use chrono::DateTime;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::Deserialize;
@@ -23,7 +24,8 @@ use url::Url;
 
 use crate::errors::GhError;
 use crate::ratelimit::{GhFailureClass, classify};
-use crate::types::{GhRepo, TrafficDay};
+use crate::types::{GhRepo, Release, TrafficDay};
+use crate::urlcheck::validate_event_url;
 
 const BODY_SNIPPET_CAP: usize = 256;
 /// The longest secondary limit waited out inside a request. Retrying a longer
@@ -61,6 +63,43 @@ pub struct GhPopularPath {
 pub struct GhRelease {
     pub tag_name: String,
     pub assets: Vec<GhAsset>,
+    /// These fields place the release on the timeline and nothing else, so
+    /// each is optional for the reason [`GhAsset::created_at`] is: a missing
+    /// one costs the release its marker, not the repo its download counts.
+    pub id: Option<i64>,
+    pub name: Option<String>,
+    pub html_url: Option<String>,
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+impl GhRelease {
+    /// The release as the timeline stores it, or `None` when it is not public:
+    /// a token that can write to the repo is also shown its drafts.
+    ///
+    /// The link goes through the same check a typed event link does, because
+    /// the events table renders both into an `href` unchecked.
+    pub fn published(&self) -> Option<Release> {
+        if self.draft {
+            return None;
+        }
+        let published_at = DateTime::parse_from_rfc3339(self.published_at.as_deref()?).ok()?;
+        Some(Release {
+            id: self.id?,
+            tag: self.tag_name.clone(),
+            name: self.name.clone(),
+            url: self
+                .html_url
+                .as_deref()
+                .and_then(|url| validate_event_url(url).ok())
+                .map(String::from),
+            date: published_at.to_utc().format("%Y-%m-%d").to_string(),
+            prerelease: self.prerelease,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::errors::DbError;
 use crate::types::{
-    AssetSnapshot, ChangeMetric, ContainerPullRow, Event, GhRepo, Metric, NewEvent, PopularDay,
-    PopularItem, PopularKind, PopularRow, ReleaseAssetRow, RepoChange, RepoOverview, RepoRow,
-    StatRow, StatSnapshot, TrafficDay, TrafficKind,
+    AssetSnapshot, ChangeMetric, ContainerPullRow, Event, EventSource, GhRepo, Metric, NewEvent,
+    PopularDay, PopularItem, PopularKind, PopularRow, Release, ReleaseAssetRow, RepoChange,
+    RepoOverview, RepoRow, StatRow, StatSnapshot, TrafficDay, TrafficKind,
 };
 
 // A new settings key is one more const here and no migration: v3 made the
@@ -1437,6 +1437,7 @@ fn map_event_row(row: &rusqlite::Row) -> rusqlite::Result<Event> {
         kind: row.get("kind")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+        source: EventSource::Owner,
     })
 }
 
@@ -1516,14 +1517,65 @@ pub fn events_for_repo(
     Ok(rows)
 }
 
-pub fn event_kinds(conn: &Connection, repo_id: i64) -> Result<Vec<String>, DbError> {
+/// Make `releases` the repo's whole list, as one `/releases` read returned it.
+///
+/// Replaced rather than merged, so a release deleted or turned back into a
+/// draft on GitHub leaves with the next sync. `OR REPLACE` because a release
+/// published while the pages are being read can appear on two of them.
+pub fn replace_releases(
+    conn: &Connection,
+    repo_id: i64,
+    releases: &[Release],
+) -> Result<(), DbError> {
+    conn.execute("DELETE FROM releases WHERE repo_id = ?1", params![repo_id])?;
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT kind FROM events WHERE repo_id = ?1 AND kind IS NOT NULL ORDER BY kind",
+        "INSERT OR REPLACE INTO releases (repo_id, id, date, tag, name, url, prerelease)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for r in releases {
+        stmt.execute(params![
+            repo_id,
+            r.id,
+            r.date,
+            r.tag,
+            r.name,
+            r.url,
+            r.prerelease
+        ])?;
+    }
+    Ok(())
+}
+
+/// A repo's published releases, newest first.
+fn releases_for_repo(conn: &Connection, repo_id: i64) -> Result<Vec<Release>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, date, tag, name, url, prerelease FROM releases
+         WHERE repo_id = ?1 ORDER BY date DESC, id DESC",
     )?;
     let rows = stmt
-        .query_map(params![repo_id], |r| r.get(0))?
+        .query_map(params![repo_id], |r| {
+            Ok(Release {
+                id: r.get(0)?,
+                date: r.get(1)?,
+                tag: r.get(2)?,
+                name: r.get(3)?,
+                url: r.get(4)?,
+                prerelease: r.get(5)?,
+            })
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// What the repo page's events list and chart markers show: the user's events
+/// and the repo's GitHub releases, newest first. [`events_for_repo`] is the
+/// user's own rows alone, which is what the export ships.
+pub fn timeline(conn: &Connection, repo_id: i64) -> Result<Vec<Event>, DbError> {
+    Ok(crate::timeline::merge(
+        repo_id,
+        events_for_repo(conn, repo_id, None)?,
+        &releases_for_repo(conn, repo_id)?,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2734,29 +2786,6 @@ mod tests {
         let all = repo_overview(&c).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].repo_id, 3);
-    }
-
-    #[test]
-    fn event_kinds_lists_distinct_non_null_kinds() {
-        let c = test_conn();
-        seed_repo(&c, 1);
-        for kind in [Some("release"), Some("post"), Some("release"), None] {
-            insert_event(
-                &c,
-                &NewEvent {
-                    repo_id: 1,
-                    date: "2026-08-01".into(),
-                    title: "t".into(),
-                    notes: "".into(),
-                    url: None,
-                    kind: kind.map(String::from),
-                },
-            )
-            .unwrap();
-        }
-        let mut kinds = event_kinds(&c, 1).unwrap();
-        kinds.sort();
-        assert_eq!(kinds, vec!["post".to_string(), "release".to_string()]);
     }
 
     #[test]
