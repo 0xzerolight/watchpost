@@ -548,6 +548,13 @@ pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result
 
     let mut remaining = budget;
     for repo in repos {
+        // The rows were read after this cycle's syncs, so a repo whose sync has
+        // just failed is in backoff here. That matters most for a name GitHub
+        // has given to another repo ([`GhError::NameReused`]): this call goes by
+        // name too, and `stars_synced` would make the stranger's history final.
+        if in_backoff(&repo) {
+            continue;
+        }
         let mut running = 0i64;
         let mut page = 1u32;
         loop {

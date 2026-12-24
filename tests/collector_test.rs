@@ -886,6 +886,16 @@ async fn a_sync_that_finds_another_repo_at_the_name_writes_nothing() {
         .mount(&server)
         .await;
     mount_full_repo(&server, ID_B, REPO_A).await;
+    // The star backfill goes by name as well, later in the same cycle.
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}/stargazers")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"starred_at": "2026-01-01T10:00:00Z"}])),
+        )
+        .expect(0)
+        .mount(&server)
+        .await;
 
     let state = state_for(&server);
     seed_tracked(&state, ID_A, REPO_A).await;
@@ -899,6 +909,8 @@ async fn a_sync_that_finds_another_repo_at_the_name_writes_nothing() {
     assert_eq!(count(&state, "repos").await, 1);
     let error: String = repo_field(&state, ID_A, "last_error").await;
     assert!(error.contains("another repository"), "{error}");
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+    server.verify().await;
 }
 
 #[tokio::test]
