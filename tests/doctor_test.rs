@@ -15,7 +15,7 @@ use watchpost::db::Db;
 use watchpost::db::queries;
 use watchpost::doctor::{doctor_report, probe_db, run_doctor};
 use watchpost::gh_client::GhClient;
-use watchpost::schedule::{Schedule, ScheduleSource};
+use watchpost::schedule::{Schedule, ScheduleSource, resolve_schedule};
 use watchpost::types::GhRepo;
 
 /// Distinctive enough that a leak is unambiguous: the middle must never be
@@ -349,6 +349,34 @@ async fn unreachable_github_exits_nonzero() {
         format!("{code:?}"),
         format!("{:?}", std::process::ExitCode::FAILURE),
         "an unreachable API must fail the doctor"
+    );
+}
+
+/// An invalid `WATCHPOST_CRON` runs the default, and a report that names the
+/// variable as the source sends the reader looking everywhere but at it.
+#[tokio::test]
+async fn a_rejected_cron_expression_is_not_credited_with_the_schedule() {
+    let mut cfg = config_for("https://api.github.com");
+    // Five fields, the usual crontab form.
+    cfg.cron_schedule = Some("*/10 * * * *".to_string());
+    let probe = probe_db(&seeded_db(), true).await;
+    let (schedule, source) = resolve_schedule(cfg.cron_schedule.as_deref(), None);
+
+    let (report, _) = doctor_report(
+        &cfg,
+        &probe,
+        &None,
+        None,
+        TokenSource::Unset,
+        &schedule,
+        source,
+    );
+
+    assert!(
+        report.contains(
+            "cron 0 5 * * * * (default; WATCHPOST_CRON is not a valid six-field expression)"
+        ),
+        "{report}"
     );
 }
 

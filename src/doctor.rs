@@ -116,11 +116,20 @@ pub fn doctor_report(
     ));
 
     // "why has it not collected" is the question this tool exists for, and the
-    // schedule now has three possible owners.
+    // schedule now has three possible owners. A rejected WATCHPOST_CRON still
+    // counts as the environment's (it hides the settings form all the same),
+    // but the schedule running is then the default and not what it asked for.
+    let cron_rejected = matches!(
+        schedule,
+        Schedule::Cron(running) if cfg.cron_schedule.as_ref().is_some_and(|set| set != running)
+    );
     out.push_str("schedule\n");
     out.push_str(&format!(
         "  {schedule} ({})\n\n",
         match schedule_source {
+            ScheduleSource::Env if cron_rejected => {
+                "default; WATCHPOST_CRON is not a valid six-field expression"
+            }
             ScheduleSource::Env => "WATCHPOST_CRON",
             ScheduleSource::Database => "settings page",
             ScheduleSource::Default => "default",
