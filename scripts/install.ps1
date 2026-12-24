@@ -115,20 +115,29 @@
     })
     Set-Content -Path $envFile -Value ($lines + $written)
 
+    # Read back rather than taken from $Version: a pin from an earlier run holds
+    # until it is removed, so say that it is there.
+    $pinned = Get-Content $envFile |
+        ForEach-Object { if ($_ -match '^WATCHPOST_VERSION=["'']?([0-9A-Za-z_.-]+)') { $Matches[1] } } |
+        Select-Object -Last 1
+    if ($pinned -eq 'latest') { $pinned = $null }
     if ($canPin) {
-        # Read back rather than taken from $Version: a pin from an earlier run
-        # holds until it is removed, so say that it is there.
-        $pinned = Get-Content $envFile |
-            ForEach-Object { if ($_ -match '^WATCHPOST_VERSION=["'']?([0-9A-Za-z_.-]+)') { $Matches[1] } } |
-            Select-Object -Last 1
-        if ($pinned -and $pinned -ne 'latest') {
+        if ($pinned) {
             Write-Info "The image is pinned to $pinned. To follow the latest one, remove WATCHPOST_VERSION from $envFile"
         }
-    } elseif ($Version) {
-        Write-Warn "The compose file at $Branch cannot pin the image: this runs the latest one, not $Version."
+    } else {
+        if ($Version) {
+            Write-Warn "The compose file at $Branch cannot pin the image: this runs the latest one, not $Version."
+        }
+        if ($pinned) {
+            Write-Warn "The $pinned saved in $envFile has no effect with the compose file at $Branch, but a later install can bring it back. To prevent that, remove WATCHPOST_VERSION from the file."
+        }
     }
 
     # --- Pull and start ---
+    # Compose prefers the session's value to the .env just reported on. Not put
+    # back afterwards: this session outlives the script, and so would the override.
+    Remove-Item Env:WATCHPOST_VERSION -ErrorAction SilentlyContinue
     Push-Location $Dir
     try {
         Write-Info 'Pulling the image...'

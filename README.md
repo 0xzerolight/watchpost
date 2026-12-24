@@ -111,7 +111,7 @@ docker compose pull
 docker compose up -d
 ```
 
-An install pinned to a release stays on it: change or remove `WATCHPOST_VERSION` in `.env` first.
+An install pinned to a release stays on it: change or remove `WATCHPOST_VERSION` in `.env` first. An install from v1.5.0 or older needs the installer re-run once before it can be pinned.
 
 The database is backed up before any schema migration the new image performs, and the newest three backups are kept.
 
