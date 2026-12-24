@@ -357,6 +357,12 @@ async fn the_htmx_config_asset_carries_every_setting() {
     let body = body_string(resp).await;
 
     assert!(body.contains("htmx.config.historyCacheSize = 0"), "{body}");
+    // Without this a history miss swaps the body instead of loading the page,
+    // and nothing builds the charts in it.
+    assert!(
+        body.contains("htmx.config.refreshOnHistoryMiss = true"),
+        "{body}"
+    );
     assert!(
         body.contains("htmx.config.includeIndicatorStyles = false"),
         "{body}"

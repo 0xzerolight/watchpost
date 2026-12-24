@@ -19,10 +19,13 @@
 /*
  * htmx's history cache restores a serialized DOM snapshot, which brings back
  * <canvas> elements with no Chart.js instance behind them — dead charts on
- * every back button. Disabling the cache costs a re-request and keeps pages
- * live.
+ * every back button, so the cache is off. That alone is not enough: on a miss
+ * htmx fetches the page and swaps its body in, and the charts, which are built
+ * only when a page loads, stay blank. `refreshOnHistoryMiss` makes a miss a
+ * real page load instead.
  */
 htmx.config.historyCacheSize = 0;
+htmx.config.refreshOnHistoryMiss = true;
 
 /*
  * htmx 2's default responseHandling never swaps a 4xx, so the 422 bodies the
