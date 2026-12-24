@@ -12,6 +12,7 @@ use maud::{Html, html};
 use serde::Serialize;
 
 use crate::routes::html::index::{nothing_tracked, sync_failures_notice};
+use crate::routes::html::repo::kpi_caption;
 use crate::routes::html::{
     ALL_DAYS, PERIOD_COUNT, PERIODS, Placement, date_stamp, delta_badge, empty_state, error_glyph,
     json_script, page_header, period_select, plural, signed, slash_breaks, table_wrap,
@@ -22,9 +23,10 @@ use crate::types::{ChangeMetric, RepoChange, RepoOverview};
 pub const CHANGES_DAYS: u32 = 14;
 
 /// How many days-with-movement the feed lists. A bound, not a page size: there
-/// is no "show more", because the repo pages are where the full history already
-/// lives. The handler asks for one row more than this, so the page can say
-/// when rows were left out instead of implying it shows the whole fortnight.
+/// is no "show more", because the feed answers what moved lately and no page
+/// lists every change. The handler asks for one row more than this, so the
+/// page can say when rows were left out instead of implying it shows the whole
+/// fortnight.
 pub const CHANGES_MAX_ROWS: usize = 20;
 
 /// The `#chart-data` island, in the one shape `assets/app.js` reads.
@@ -399,7 +401,7 @@ pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Html {
                 }
                 @if truncated {
                     p class="wp-muted wp-small wp-changes-more" {
-                        "Older changes are on each repository's page."
+                        "Showing the " (CHANGES_MAX_ROWS) " newest changes."
                     }
                 }
             }
@@ -468,6 +470,9 @@ fn totals_list(totals: &Totals, days: i64) -> Html {
 /// em dash rather than a zero, for the reason the dashboard cards do: the page
 /// must not claim a portfolio has no stars when watchpost simply has not
 /// looked yet.
+///
+/// The movement says which window it covers ("+34 in 30 days"), in the repo
+/// page's own caption. At All there is no movement to caption.
 fn total(label: &str, value: Option<i64>, deltas: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
     html! {
         li {
@@ -475,7 +480,10 @@ fn total(label: &str, value: Option<i64>, deltas: &[Option<i64>; PERIOD_COUNT], 
             strong class="wp-total-value" {
                 @match value { Some(n) => (n), None => "—" }
             }
-            (delta_badge(deltas, days))
+            span class="wp-kpi-foot" {
+                (delta_badge(deltas, days))
+                (kpi_caption(deltas, None, days))
+            }
         }
     }
 }
@@ -647,6 +655,17 @@ mod tests {
         );
         // "All" carries no badge span, so its +40 is nowhere.
         assert!(!out.contains(">+40<"), "out was {out}");
+        // The movement names its window, and an unobserved one names nothing.
+        assert!(
+            out.contains(
+                r#"<span data-period-value="30" class="wp-kpi-caption">in 30 days</span>"#
+            ),
+            "out was {out}"
+        );
+        assert!(
+            out.contains(r#"<span data-period-value="365" hidden class="wp-kpi-caption"></span>"#),
+            "out was {out}"
+        );
     }
 
     #[test]
@@ -1036,22 +1055,22 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_feed_says_where_the_rest_is_and_a_whole_one_does_not() {
+    fn a_cut_feed_says_how_much_it_shows_and_a_whole_one_does_not() {
         let rows = [change(vec![(ChangeMetric::Stars, 3)])];
         let cut = changes_section(&rows, true).into_string();
         assert!(
             cut.contains(
-                r#"<p class="wp-muted wp-small wp-changes-more">Older changes are on each repository's page.</p>"#
+                r#"<p class="wp-muted wp-small wp-changes-more">Showing the 20 newest changes.</p>"#
             ),
             "out was {cut}"
         );
         let whole = changes_section(&rows, false).into_string();
-        assert!(!whole.contains("Older changes"), "out was {whole}");
+        assert!(!whole.contains("newest changes"), "out was {whole}");
         // Nothing to cut, nothing to say: the empty state stands alone.
         assert!(
             !changes_section(&[], true)
                 .into_string()
-                .contains("Older changes")
+                .contains("newest changes")
         );
     }
 }

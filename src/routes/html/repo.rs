@@ -893,7 +893,11 @@ fn kpi_tile(
 /// caption is the series' first observed day, because "all" over a repo
 /// watched since February is not the same span as over one watched since
 /// last week.
-fn kpi_caption(figures: &[Option<i64>; PERIOD_COUNT], since: Option<&str>, days: i64) -> Html {
+pub(super) fn kpi_caption(
+    figures: &[Option<i64>; PERIOD_COUNT],
+    since: Option<&str>,
+    days: i64,
+) -> Html {
     html! {
         @for ((period, label), figure) in PERIODS.iter().zip(figures) {
             span data-period-value=(period) hidden[*period != days] class="wp-kpi-caption" {
