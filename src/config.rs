@@ -108,8 +108,10 @@ fn load_env_file(path: &Path) -> Result<(), ConfigError> {
 /// Its error carries an offset within the line but not which line it was. A
 /// quoted value can span lines, so parsing each line alone would blame the
 /// middle of a good one; the line after the longest prefix that still parses
-/// is the one that broke it.
+/// is the one that broke it. A byte order mark goes first, as `dotenvy` skips
+/// one when it loads a file but not when it reads the text it is given here.
 fn first_bad_line(text: &str) -> usize {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     (1..=lines.len())
         .rev()
@@ -336,6 +338,7 @@ mod tests {
     fn a_quoted_value_over_several_lines_is_not_mistaken_for_the_bad_line() {
         let text = "WATCHPOST_LOG=\"a\nb\nc\"\n\nWATCHPOST_CRON=0 5 * * * *\nWATCHPOST_TZ=UTC\n";
         assert_eq!(first_bad_line(text), 5);
+        assert_eq!(first_bad_line(&format!("\u{feff}{text}")), 5);
     }
 
     #[test]

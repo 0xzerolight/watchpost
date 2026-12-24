@@ -45,8 +45,9 @@ pub struct CycleReport {
     /// How many repos were tracked when the cycle read its list.
     pub repos_tracked: u32,
     /// Set when the cycle stopped early: a failure that hits every repo alike,
-    /// or a repo list it could not read. A kind rather than a message, so the sync panel can render the
-    /// deadline in the display zone and never sees a database error's text.
+    /// or a repo list it could not read. A kind rather than a message, so the
+    /// sync panel can render the deadline in the display zone and never sees a
+    /// database error's text.
     pub aborted: Option<CycleAbort>,
 }
 
@@ -219,9 +220,9 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 /// A `200 []` (PAT rotated without repo scope) or a truncated page list that
 /// drops every tracked repo would hide the whole tracked set at once. So an
 /// empty list, or a list in which *all* tracked repos are missing, is treated
-/// as untrustworthy and hides nothing, untracked repos included. Narrower glitches are self-healing:
-/// [`queries::upsert_repo`] clears `hidden`, so a repo the next listing does
-/// include comes straight back.
+/// as untrustworthy and hides nothing, untracked repos included. Narrower
+/// glitches are self-healing: [`queries::upsert_repo`] clears `hidden`, so a
+/// repo the next listing does include comes straight back.
 async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
     let discovered = match gh.user_repos().await {
         Ok(repos) => repos,
@@ -524,10 +525,10 @@ pub async fn backfill_stars(state: &AppState) -> Result<(), GhError> {
 /// [`backfill_stars`] with an explicit page budget (tests inject a small one).
 ///
 /// Only a failure that ends the cycle ([`cycle_abort`]) returns `Err` — it
-/// stops the whole backfill, since it applies to every repo. Any other failure is logged and the next repo
-/// is tried. A repo truncated by the budget is deliberately *not* marked
-/// synced: it restarts from page 1 next cycle, which is idempotent because the
-/// star upsert keeps the larger value per day.
+/// stops the whole backfill, since it applies to every repo. Any other failure
+/// is logged and the next repo is tried. A repo truncated by the budget is
+/// deliberately *not* marked synced: it restarts from page 1 next cycle, which
+/// is idempotent because the star upsert keeps the larger value per day.
 pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result<(), GhError> {
     // Reached directly from the tests as well as from a cycle, so it resolves
     // the client itself rather than taking one: an unconfigured install has
