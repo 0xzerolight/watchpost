@@ -890,8 +890,15 @@
         ? hits
         : eventsInBucket(chart, plotColumnAt(chart, e.x, e.y));
       if (e.type === "click") {
-        if (events.length) {
-          focusRow(events[0].id);
+        // A tap is touch's only way to open the tooltip, and the jump scrolls
+        // the chart away from under it, so there only the dot itself jumps.
+        // Asked at click time, as `focusRow` asks about motion.
+        var coarse =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(pointer: coarse)").matches;
+        var jumpTo = coarse ? hits : events;
+        if (jumpTo.length) {
+          focusRow(jumpTo[0].id);
         }
         return;
       }
