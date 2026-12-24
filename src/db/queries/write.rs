@@ -192,7 +192,7 @@ pub fn prune_release_assets(
 /// `rows` may be empty, and the day is recorded all the same. An empty list is
 /// an observed zero, and without the day it looked like a day nobody read (see
 /// `migrate_v6`). Written here rather than by a call of its own, so no asset
-/// row can exist on a day the readers below do not know was read.
+/// row can exist on a day the readers do not know was read.
 ///
 /// A second reading the same day keeps the higher count, so a poll racing an
 /// earlier one never moves a counter backwards, unless the two carry different

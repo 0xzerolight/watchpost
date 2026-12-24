@@ -103,8 +103,8 @@ pub fn dense_downloads_total(
 /// clamped it.
 ///
 /// Gains are reported from the day bound to `?1` on. `rows` is what to read
-/// for them: a `FROM` body binding `release_assets` as `a`, always a literal
-/// from this module and never input.
+/// for them: a `FROM` body binding `release_assets` as `a`, always a literal,
+/// never input.
 ///
 /// Not the movement of the repo's total. That total is GitHub's own sum, so it
 /// drops when a release leaves the repo — deleted, or moved to another repo
