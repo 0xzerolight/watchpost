@@ -24,6 +24,9 @@ impl Db {
             std::fs::create_dir_all(dir).map_err(|e| DbError::NotWritable(e.to_string()))?;
         }
         let mut conn = Connection::open(path).map_err(map_open_err)?;
+        // Before the first pragma: switching to WAL creates the sidecars, and
+        // SQLite gives them the mode the database has at that moment.
+        restrict_to_owner(path);
         apply_pragmas(&conn)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         migrations::guard_schema_version(v, migrations::MIGRATIONS.len())?;
@@ -64,6 +67,40 @@ impl Db {
     }
 }
 
+/// Take the database file, and any sidecars a crash left beside it, away from
+/// every other account on the host.
+///
+/// The setup page stores the GitHub token in the `settings` table in plaintext,
+/// and SQLite creates files with the umask's default, normally readable by
+/// everyone. Creating the file with the right mode before SQLite opens it was
+/// the alternative, but an install from before this has a file already.
+///
+/// A failure warns rather than stops: a network or FAT mount may have no modes
+/// to set, and an app that will not start protects nobody's token.
+#[cfg(unix)]
+fn restrict_to_owner(db_path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = db_path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                path = %file.display(),
+                error = %e,
+                "could not restrict the database file to its owner"
+            ),
+        }
+    }
+}
+
+/// Windows has no mode bits; a file there takes its directory's access list.
+#[cfg(not(unix))]
+fn restrict_to_owner(_db_path: &Path) {}
+
 fn apply_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
@@ -90,6 +127,9 @@ const KEEP_BACKUPS: usize = 3;
 /// half-checkpointed file). Name: `watchpost.v{from_v}.{UTC timestamp}.bak`,
 /// written next to `db_path`. Prunes down to the newest `KEEP_BACKUPS`.
 ///
+/// The file is created empty with mode 0600 first and SQLite copies into it:
+/// it holds the same token the database does, see [`restrict_to_owner`].
+///
 /// A backup that fails is deleted. It is not a copy of anything, and left in
 /// place it would be the newest file in the directory, so pruning would keep it
 /// and drop a good one.
@@ -104,6 +144,7 @@ pub fn backup_before_migrate(
     };
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let backup_path = dir.join(format!("{BACKUP_PREFIX}{from_v}.{ts}{BACKUP_SUFFIX}"));
+    create_private(&backup_path).map_err(|e| DbError::Backup(e.to_string()))?;
     if let Err(e) = conn.backup(
         rusqlite::MAIN_DB,
         &backup_path,
@@ -116,6 +157,16 @@ pub fn backup_before_migrate(
     tracing::info!(path = %backup_path.display(), "pre-migration backup created");
     prune_backups(dir)?;
     Ok(Some(backup_path))
+}
+
+/// Create `path` empty, readable and writable only by its owner where the
+/// platform has modes.
+fn create_private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map(|_| ())
 }
 
 /// Keep only the newest `KEEP_BACKUPS` backup files in `dir`.
@@ -223,6 +274,61 @@ mod tests {
             backups[0].starts_with("watchpost.v1."),
             "the backup must name the version it was taken at: {backups:?}"
         );
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The token the setup page saves is in this file in plaintext, and in the
+    /// sidecars until a checkpoint.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_database_and_its_sidecars_are_readable_only_by_their_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watchpost.db");
+        let _db = Db::open(&path).unwrap();
+        for file in ["watchpost.db", "watchpost.db-wal", "watchpost.db-shm"] {
+            assert_eq!(mode(&dir.path().join(file)), 0o600, "{file}");
+        }
+    }
+
+    /// The upgrade path: a world-readable database is tightened when it is
+    /// opened, and so is the copy taken before its schema changes.
+    #[cfg(unix)]
+    #[test]
+    fn opening_an_older_world_readable_database_restricts_it_and_its_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watchpost.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            apply_pragmas(&conn).unwrap();
+            migrations::run_migrations(&mut conn, &migrations::MIGRATIONS[..1]).unwrap();
+            conn.execute("INSERT INTO repos (id, name) VALUES (1, 'o/r')", [])
+                .unwrap();
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let _db = Db::open(&path).unwrap();
+
+        assert_eq!(mode(&path), 0o600);
+        let backup = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with(BACKUP_SUFFIX))
+            .expect("an outdated database is backed up");
+        assert_eq!(mode(&backup), 0o600);
+        // Copying into a file that already exists still copies the data.
+        let repos: i64 = Connection::open(&backup)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM repos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(repos, 1);
     }
 
     /// A downgraded binary must stop at the door rather than serve a schema it
