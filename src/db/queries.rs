@@ -768,45 +768,58 @@ fn map_overview_row(r: &rusqlite::Row) -> rusqlite::Result<RepoOverview> {
 ///
 /// Both callers share this one statement so the column order can never drift
 /// away from [`map_overview_row`]'s positional reads. `one_repo` splices the
-/// `?1` filter into **both** CTEs, not just the outer `WHERE`: a window
-/// function is an optimization barrier, so an outer-only filter still makes
-/// SQLite number every repo's stats rows and count every repo's events before
-/// discarding all but one. The literal fragments are built here, never from
-/// caller input.
+/// `?1` filter into the events CTE as well as the outer `WHERE`, so a page for
+/// one repo does not count every other repo's events first. The literal
+/// fragments are built here, never from caller input.
+///
+/// Each level is its own column's newest observed value, not the newest row's.
+/// The endpoints fail independently and the traffic upsert writes rows holding
+/// only its own columns, so the newest row can lack a star count that was read
+/// yesterday. Levels carry forward ([`Metric::carries_forward`]); taking the
+/// whole newest row printed that star count as never observed beside a chart
+/// still drawing it. Every lookup is one seek on the `(repo_id, date)` primary
+/// key.
 fn overview_sql(one_repo: bool) -> String {
     let (scope, outer, order) = if one_repo {
         ("WHERE repo_id = ?1", "AND r.id = ?1", "")
     } else {
         ("", "", "ORDER BY r.name")
     };
+    let levels = [
+        Metric::Stars,
+        Metric::Forks,
+        Metric::Watchers,
+        Metric::Issues,
+        Metric::Prs,
+    ]
+    .map(|metric| {
+        let col = metric.column();
+        format!(
+            "(SELECT s.{col} FROM repo_stats s
+                 WHERE s.repo_id = r.id AND s.{col} IS NOT NULL
+                 ORDER BY s.date DESC LIMIT 1)"
+        )
+    })
+    .join(",\n                ");
     format!(
-        "WITH latest AS (
-             SELECT repo_id, date, stars, forks, watchers, issues, prs,
-                    ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY date DESC) AS rn
-             FROM repo_stats {scope}
-         ),
-         ev AS (
+        "WITH ev AS (
              SELECT repo_id, COUNT(*) AS event_count FROM events {scope} GROUP BY repo_id
          )
          SELECT r.id, r.name, r.description, r.homepage, r.archived, r.fork,
                 r.last_synced_at, r.last_error, r.error_streak,
-                l.date, l.stars, l.forks, l.watchers, l.issues, l.prs,
+                (SELECT MAX(s.date) FROM repo_stats s WHERE s.repo_id = r.id),
+                {levels},
                 COALESCE(ev.event_count, 0) AS event_count
          FROM repos r
-         LEFT JOIN latest l ON l.repo_id = r.id AND l.rn = 1
          LEFT JOIN ev ON ev.repo_id = r.id
          WHERE r.tracked = 1 AND r.hidden = 0 {outer}
          {order}"
     )
 }
 
-/// Dashboard projection: one row per tracked, visible repo, joined to its
-/// latest `repo_stats` row and total event count. Uses a
-/// `ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY date DESC)` CTE to pick
-/// the latest row per repo — deliberately not SQLite's
-/// bare-column-with-`MAX()` extension (that only special-cases a single
-/// aggregate column per query and silently picks arbitrary values for the
-/// rest when more than one non-aggregated column is selected).
+/// Dashboard projection: one row per tracked, visible repo, with its last
+/// known levels, the day of its newest `repo_stats` row and its total event
+/// count.
 pub fn repo_overview(conn: &Connection) -> Result<Vec<RepoOverview>, DbError> {
     let mut stmt = conn.prepare(&overview_sql(false))?;
     let rows = stmt
@@ -2474,10 +2487,44 @@ mod tests {
         assert_eq!(overview[0].event_count, 1);
     }
 
+    /// The views endpoint answered today and `/repos/{name}` did not: the
+    /// newest row holds only traffic, and yesterday's levels are still the
+    /// last known ones.
+    #[test]
+    fn a_newest_row_holding_only_traffic_keeps_the_levels_read_before_it() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        set_tracked(&c, 1, true).unwrap();
+        upsert_stats(
+            &c,
+            1,
+            "2026-08-01",
+            &snap!(stars: Some(100), forks: Some(5), watchers: Some(3), issues: Some(0)),
+        )
+        .unwrap();
+        // Each column carries on its own: this day read only the star count.
+        upsert_stats(&c, 1, "2026-08-02", &snap!(stars: Some(101))).unwrap();
+        upsert_traffic_days(
+            &c,
+            1,
+            TrafficKind::Views,
+            &traffic_days(&[("2026-08-03", 5, 3)]),
+        )
+        .unwrap();
+
+        let row = repo_overview_one(&c, 1).unwrap().unwrap();
+        assert_eq!(row.date.as_deref(), Some("2026-08-03"));
+        assert_eq!(
+            (row.stars, row.forks, row.watchers, row.issues, row.prs),
+            // An observed zero stays zero and a column never read stays unknown.
+            (Some(101), Some(5), Some(3), Some(0), None)
+        );
+    }
+
     #[test]
     fn repo_overview_one_equals_the_all_repos_row() {
-        // The single-repo query filters inside the CTEs rather than after
-        // them; this pins it to the projection the dashboard already renders,
+        // The single-repo query filters inside the events CTE as well as after
+        // it; this pins it to the projection the dashboard already renders,
         // repo by repo, so the two can never drift apart.
         let c = test_conn();
         for id in 1..=3 {

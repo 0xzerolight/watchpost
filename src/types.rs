@@ -125,7 +125,8 @@ pub struct RepoRow {
     pub backoff_until: Option<String>,
 }
 
-/// Latest-row-per-repo dashboard projection (see `repo_overview`).
+/// Dashboard projection (see `repo_overview`): `date` is the repo's newest
+/// observed day, and each level the last value observed at or before it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RepoOverview {
     pub repo_id: i64,
