@@ -9,35 +9,47 @@ pub type Migration = fn(&rusqlite::Transaction) -> Result<(), DbError>;
 
 /// Append-only: a schema change is a new `migrate_vN` at the end. Never edit
 /// one that has shipped, because deployed databases have already run it and
-/// will not run it again. Each bumps `user_version` in its own transaction,
-/// and an older binary refuses the database from then on.
+/// will not run it again. An upgrade runs every pending one and bumps
+/// `user_version` in a single transaction, and an older binary refuses the
+/// database from then on.
 pub const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5];
 
 /// Run all pending migrations against `conn`, bringing `PRAGMA user_version`
-/// up to `MIGRATIONS.len()`.
+/// up to `MIGRATIONS.len()`. All or nothing: see [`run_migrations`].
 pub fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     run_migrations(conn, MIGRATIONS)
 }
 
+/// Every pending migration commits together or not at all.
+///
+/// One transaction per migration was the rejected alternative. A failure at
+/// the second then left the file at an intermediate version, so under Docker's
+/// `restart: unless-stopped` each attempt backed that version up again and
+/// pruning, which keeps three, soon deleted the only copy from before the
+/// upgrade.
 pub(crate) fn run_migrations(
     conn: &mut Connection,
     migrations: &[Migration],
 ) -> Result<(), DbError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     guard_schema_version(version, migrations.len())?;
+    let newest = migrations.len() as i64;
+    if version == newest {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
     for (idx, m) in migrations.iter().enumerate() {
         let target = idx as i64 + 1;
         if version < target {
             tracing::info!("migrating db to v{target}");
-            let tx = conn.transaction()?;
             m(&tx).map_err(|e| DbError::Migration {
                 version: target,
                 source: Box::new(e),
             })?;
-            tx.pragma_update(None, "user_version", target)?;
-            tx.commit()?; // DDL + version bump atomic
         }
     }
+    tx.pragma_update(None, "user_version", newest)?;
+    tx.commit()?; // DDL + version bump atomic
     Ok(())
 }
 
@@ -355,5 +367,38 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, 0); // version unchanged — nothing partial
+    }
+
+    /// An upgrade that fails halfway leaves the database exactly as it was, so
+    /// the next attempt starts from, and backs up, the same version.
+    #[test]
+    fn a_failing_migration_undoes_the_ones_that_ran_before_it() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&mut c, &MIGRATIONS[..1]).unwrap();
+        let bad: super::Migration = |_tx| Err(crate::errors::DbError::Backup("boom".into()));
+
+        let err = run_migrations(&mut c, &[migrate_v1, migrate_v2, migrate_v3, bad]).unwrap_err();
+
+        assert!(
+            matches!(err, DbError::Migration { version: 4, .. }),
+            "{err}"
+        );
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+        // v2 dropped this index and v3 created a table; neither happened.
+        assert!(index_names(&c).iter().any(|n| n == "idx_repo_stats_date"));
+        let settings: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'settings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(settings, 0);
+
+        // And the file is still upgradeable once the migration is fixed.
+        migrate(&mut c).unwrap();
     }
 }

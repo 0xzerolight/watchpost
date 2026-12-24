@@ -89,6 +89,10 @@ const KEEP_BACKUPS: usize = 3;
 /// rusqlite backup API (WAL-safe; `fs::copy` is not, since it can read a
 /// half-checkpointed file). Name: `watchpost.v{from_v}.{UTC timestamp}.bak`,
 /// written next to `db_path`. Prunes down to the newest `KEEP_BACKUPS`.
+///
+/// A backup that fails is deleted. It is not a copy of anything, and left in
+/// place it would be the newest file in the directory, so pruning would keep it
+/// and drop a good one.
 pub fn backup_before_migrate(
     conn: &Connection,
     db_path: &Path,
@@ -100,12 +104,15 @@ pub fn backup_before_migrate(
     };
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let backup_path = dir.join(format!("{BACKUP_PREFIX}{from_v}.{ts}{BACKUP_SUFFIX}"));
-    conn.backup(
+    if let Err(e) = conn.backup(
         rusqlite::MAIN_DB,
         &backup_path,
         rusqlite::backup::NO_PROGRESS,
-    )
-    .map_err(|e| DbError::Backup(e.to_string()))?;
+    ) {
+        // The backup's own error is the one to report, not the clean-up's.
+        let _ = std::fs::remove_file(&backup_path);
+        return Err(DbError::Backup(e.to_string()));
+    }
     tracing::info!(path = %backup_path.display(), "pre-migration backup created");
     prune_backups(dir)?;
     Ok(Some(backup_path))
@@ -288,6 +295,32 @@ mod tests {
         assert!(!remaining.contains(&fake_names[0].to_string()));
         assert!(!remaining.contains(&fake_names[1].to_string()));
         assert!(remaining.contains(&fake_names[3].to_string()));
+    }
+
+    /// A database another process holds locked cannot be read, so its backup
+    /// fails; the half-written file must not count as one of the three kept.
+    #[test]
+    fn a_failed_backup_leaves_no_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("watchpost.db");
+        // Default journal mode, where an exclusive lock blocks readers too.
+        let holder = Connection::open(&db_path).unwrap();
+        holder
+            .execute_batch("CREATE TABLE t (a); BEGIN EXCLUSIVE;")
+            .unwrap();
+        let conn = Connection::open(&db_path).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+        let err = backup_before_migrate(&conn, &db_path, 1).unwrap_err();
+
+        assert!(matches!(err, DbError::Backup(_)), "{err}");
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(BACKUP_PREFIX) && n.ends_with(BACKUP_SUFFIX))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// Sorting whole filenames orders `v10` before `v2`, which prunes a
