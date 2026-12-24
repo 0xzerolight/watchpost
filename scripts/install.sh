@@ -159,6 +159,9 @@ main() {
 
     # --- Pull and start ---
     cd "$INSTALL_DIR"
+    # Compose prefers the shell's value, even an empty one, to the .env just
+    # reported on. A later plain `docker compose up -d` would not have it.
+    unset WATCHPOST_VERSION
     info "Pulling the image..."
     # Fail with something actionable: the usual cause here is the image not being
     # publicly pullable, and `set -e` alone would surface only Docker's "denied".

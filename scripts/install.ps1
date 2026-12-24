@@ -129,6 +129,9 @@
     }
 
     # --- Pull and start ---
+    # Compose prefers the session's value to the .env just reported on. Not put
+    # back afterwards: this session outlives the script, and so would the override.
+    Remove-Item Env:WATCHPOST_VERSION -ErrorAction SilentlyContinue
     Push-Location $Dir
     try {
         Write-Info 'Pulling the image...'
