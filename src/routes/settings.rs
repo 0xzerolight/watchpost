@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use maud::{Html, html};
@@ -23,8 +24,8 @@ use crate::db::queries;
 use crate::errors::AppError;
 use crate::landing::{self, LandingPage};
 use crate::routes::html::settings::{
-    ScheduleView, landing_panel, repos_picker, save_notice, schedule_panel, sync_status_fragment,
-    token_panel,
+    ScheduleView, landing_panel, picker_loading, repos_picker, save_notice, schedule_panel,
+    sync_status_fragment, token_panel,
 };
 use crate::routes::html::{
     NavItem, Notice, base, future_timestamp, get_hx_target, page_header, plural,
@@ -45,6 +46,11 @@ pub async fn settings_page(
     csrf: CsrfToken,
     headers: HeaderMap,
 ) -> Result<Html, AppError> {
+    // Read before the rows: a cycle that ends between the two reads leaves a
+    // page that still polls, and the poll brings the picker up to date. The
+    // other way round it would show the old rows beside a finished sync, with
+    // nothing left to refresh them.
+    let status = current_status(&state);
     let (repos, interval, landing_raw) = state
         .db
         .call(|c| {
@@ -56,14 +62,18 @@ pub async fn settings_page(
         })
         .await?;
 
-    let picker = repos_picker(&repos, None, state.cfg.timezone);
+    // On a first run the reader arrives here before discovery has answered.
+    let picker = if repos.is_empty() && matches!(status, SyncStatus::Running { .. }) {
+        picker_loading()
+    } else {
+        repos_picker(&repos, None, false, state.cfg.timezone)
+    };
     if targets(&headers, "repos-picker") {
         return Ok(picker);
     }
 
     let resolved = schedule::resolved(state.cfg.cron_schedule.as_deref(), interval);
     let view = ScheduleView::current(&resolved, state.next_sync().await, None);
-    let status = current_status(&state);
     Ok(base(
         "Settings",
         NavItem::Settings,
@@ -114,7 +124,7 @@ pub async fn settings_discover(
     State(state): State<Arc<AppState>>,
     body: String,
 ) -> Result<Html, AppError> {
-    let checked = checked_ids(&body);
+    let posted = PostedPicker::parse(&body);
     let tz = state.cfg.timezone;
 
     // A closed gate means the request would fail anyway, so don't spend it.
@@ -126,7 +136,7 @@ pub async fn settings_discover(
             "GitHub rate limit reached, so watchpost is not contacting GitHub. It resets "
             (future_timestamp(Some(until), tz)) "."
         };
-        return Ok(picker_as_submitted(repos, &checked, Notice::Info, text, tz));
+        return Ok(picker_as_submitted(repos, &posted, Notice::Info, text, tz));
     }
 
     // Nothing to discover with yet. The picker still renders, so the notice
@@ -135,7 +145,7 @@ pub async fn settings_discover(
         let repos = state.db.call(|c| queries::known_repos(c)).await?;
         return Ok(picker_as_submitted(
             repos,
-            &checked,
+            &posted,
             Notice::Info,
             html! { "No GitHub token yet — add one below." },
             tz,
@@ -148,9 +158,11 @@ pub async fn settings_discover(
             state
                 .db
                 .call(move |c| {
+                    let tx = c.transaction()?;
                     for repo in &discovered {
-                        queries::upsert_repo(c, repo)?;
+                        queries::upsert_repo(&tx, repo)?;
                     }
+                    tx.commit()?;
                     Ok(())
                 })
                 .await?;
@@ -178,40 +190,72 @@ pub async fn settings_discover(
         }
     };
     let repos = state.db.call(|c| queries::known_repos(c)).await?;
-    Ok(picker_as_submitted(repos, &checked, kind, text, tz))
+    Ok(picker_as_submitted(repos, &posted, kind, text, tz))
 }
 
 /// Render the picker with `tracked` taken from the submitted form rather than
-/// from the db. The posted set is authoritative because the browser only ever
-/// reaches this handler from the picker itself, so a repo absent from it is a
-/// box the user cleared — not a box nobody has seen.
+/// from the db, for the repos that form showed. One it did not show — hidden
+/// when the page was rendered, back in this listing — keeps its db value: no
+/// box was cleared, because there was no box.
 fn picker_as_submitted(
     mut repos: Vec<RepoRow>,
-    checked: &HashSet<i64>,
+    posted: &PostedPicker,
     kind: Notice,
     text: Html,
     tz: Tz,
 ) -> Html {
+    let mut unsaved = false;
     for repo in &mut repos {
-        repo.tracked = checked.contains(&repo.id);
+        let ticked = posted.tracked(repo);
+        unsaved |= ticked != repo.tracked;
+        repo.tracked = ticked;
     }
-    repos_picker(&repos, Some((kind, text)), tz)
+    repos_picker(&repos, Some((kind, text)), unsaved, tz)
 }
 
-/// The repo ids a picker form posted. Checkboxes repeat one key
-/// (`tracked=1&tracked=2`), which `serde_urlencoded` cannot collect into a
-/// sequence — hence parsing the body by hand.
-fn checked_ids(body: &str) -> HashSet<i64> {
-    url::form_urlencoded::parse(body.as_bytes())
-        .filter(|(key, _)| key == "tracked")
-        .filter_map(|(_, value)| value.parse().ok())
-        .collect()
+/// What a picker form posted: the repos it showed (`known`, one hidden field
+/// per row) and the ones ticked (`tracked`).
+///
+/// An unticked box sends nothing, so the ticks alone cannot tell a cleared box
+/// from a repo the page never offered, and reading both as "untrack" silently
+/// stopped collecting a repo that came back while the page was open.
+struct PostedPicker {
+    known: HashSet<i64>,
+    ticked: HashSet<i64>,
+}
+
+impl PostedPicker {
+    /// The fields repeat one key (`tracked=1&tracked=2`), which
+    /// `serde_urlencoded` cannot collect into a sequence — hence parsing the
+    /// body by hand.
+    fn parse(body: &str) -> Self {
+        let ids = |name: &str| {
+            url::form_urlencoded::parse(body.as_bytes())
+                .filter(|(key, _)| key == name)
+                .filter_map(|(_, value)| value.parse().ok())
+                .collect()
+        };
+        Self {
+            known: ids("known"),
+            ticked: ids("tracked"),
+        }
+    }
+
+    /// Whether `repo` is tracked as far as this form knows.
+    fn tracked(&self, repo: &RepoRow) -> bool {
+        if self.known.contains(&repo.id) {
+            self.ticked.contains(&repo.id)
+        } else {
+            repo.tracked
+        }
+    }
 }
 
 /// POST /settings/repos — apply the checkbox state.
 ///
-/// Unchecked boxes send nothing at all, so "absent" means untrack — hence the
-/// diff against the db rather than against the form. The notice's counts come
+/// Unchecked boxes send nothing at all, so "shown but not ticked" means untrack
+/// — hence the diff against the db rather than against the form. A repo the form
+/// did not show is left as it is. The notice's counts come
 /// out of the same closure that applies the change, so it describes the write
 /// that happened rather than a second read; the next tick is scheduler state,
 /// not a row, so reading it adds no database call.
@@ -219,17 +263,18 @@ pub async fn settings_save(
     State(state): State<Arc<AppState>>,
     body: String,
 ) -> Result<Html, AppError> {
-    let checked = checked_ids(&body);
+    let posted = PostedPicker::parse(&body);
 
     let (repos, changed, added) = state
         .db
         .call(move |c| {
-            let mut known = queries::known_repos(c)?;
+            let tx = c.transaction()?;
+            let mut known = queries::known_repos(&tx)?;
             let (mut changed, mut added) = (0usize, 0usize);
             for repo in &mut known {
-                let tracked = checked.contains(&repo.id);
+                let tracked = posted.tracked(repo);
                 if tracked != repo.tracked {
-                    queries::set_tracked(c, repo.id, tracked)?;
+                    queries::set_tracked(&tx, repo.id, tracked)?;
                     repo.tracked = tracked;
                     changed += 1;
                     if tracked {
@@ -237,13 +282,19 @@ pub async fn settings_save(
                     }
                 }
             }
+            tx.commit()?;
             Ok((known, changed, added))
         })
         .await?;
     let tracking = repos.iter().filter(|repo| repo.tracked).count();
     let tz = state.cfg.timezone;
     let text = save_notice(changed, added, tracking, state.next_sync().await, tz);
-    Ok(repos_picker(&repos, Some((Notice::Success, text)), tz))
+    Ok(repos_picker(
+        &repos,
+        Some((Notice::Success, text)),
+        false,
+        tz,
+    ))
 }
 
 /// POST /settings/token — save or rotate the token.
@@ -424,8 +475,21 @@ pub async fn sync_start(State(state): State<Arc<AppState>>) -> Html {
 }
 
 /// GET /sync/status — the fragment the polling trigger fetches.
-pub async fn sync_status(State(state): State<Arc<AppState>>) -> Html {
-    sync_status_fragment(&current_status(&state), state.cfg.timezone)
+///
+/// Only a page that saw a cycle running polls, so the answer that ends the
+/// polling is also the news that the picker below is out of date: rows
+/// discovery has added, and every "Last synced". It carries that as an
+/// `HX-Trigger` event, and app.js decides whether the picker may be replaced.
+/// Putting the picker in this fragment was rejected, because it would discard
+/// boxes the reader has ticked but not saved.
+pub async fn sync_status(State(state): State<Arc<AppState>>) -> Response {
+    let status = current_status(&state);
+    let fragment = sync_status_fragment(&status, state.cfg.timezone);
+    if matches!(status, SyncStatus::Running { .. }) {
+        fragment.into_response()
+    } else {
+        ([("hx-trigger", "wp-synced")], fragment).into_response()
+    }
 }
 
 /// Mark a cycle as starting, unless one already is. `Some(started)` means the

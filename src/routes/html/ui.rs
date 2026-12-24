@@ -169,6 +169,18 @@ pub fn announced(kind: Notice, body: Html) -> Html {
     }
 }
 
+/// A message that arrives inside an htmx swap, whatever its kind.
+///
+/// A confirmation is [`announced`]. An error keeps [`notice`]'s `role="alert"`,
+/// which is assertive and is read on insertion. One helper so that a panel
+/// cannot pick the wrong half: three of the settings panels had.
+pub fn swapped_notice(kind: Notice, body: Html) -> Html {
+    match kind {
+        Notice::Error => notice(kind, body),
+        Notice::Success | Notice::Info => announced(kind, body),
+    }
+}
+
 fn notice_class(kind: Notice) -> &'static str {
     match kind {
         Notice::Success => "wp-notice wp-notice-success",
@@ -220,12 +232,13 @@ pub fn table_wrap(table: Html) -> Html {
 
 /// An htmx busy indicator, targeted by `hx-indicator="#{id}"`.
 ///
-/// htmx toggles `.htmx-indicator` visibility itself; the label is here because
-/// the element is otherwise empty and a spinner with no accessible name is
-/// invisible to a screenreader rather than merely decorative.
+/// htmx toggles `.htmx-indicator` by opacity alone, so the element is in the
+/// page, idle, all the time. It is `aria-hidden` because a label on it stood
+/// beside every button as a permanent "Loading". `aria-busy` stays: Pico draws
+/// the glyph from it.
 pub fn spinner(id: &str) -> Html {
     html! {
-        span id=(id) class="htmx-indicator wp-spinner" aria-busy="true" aria-label="Loading" {}
+        span id=(id) class="htmx-indicator wp-spinner" aria-busy="true" aria-hidden="true" {}
     }
 }
 
@@ -413,6 +426,9 @@ pub fn relative_time(at: Option<&str>) -> String {
 /// and reads a future instant as "just now", which is exactly wrong for a
 /// schedule. An instant already past reads "due" — a late tick is late, not
 /// negative.
+///
+/// Hours carry their minutes: a whole-hour bucket truncates, so an interval
+/// just saved as "6h" was answered with "Next sync in 5h".
 pub fn countdown(at: chrono::DateTime<chrono::Utc>) -> String {
     let left = at.signed_duration_since(chrono::Utc::now());
     let (minutes, hours, days) = (left.num_minutes(), left.num_hours(), left.num_days());
@@ -421,7 +437,10 @@ pub fn countdown(at: chrono::DateTime<chrono::Utc>) -> String {
     } else if hours < 1 {
         format!("in {minutes}m")
     } else if days < 1 {
-        format!("in {hours}h")
+        match minutes % 60 {
+            0 => format!("in {hours}h"),
+            rest => format!("in {hours}h {rest}m"),
+        }
     } else {
         format!("in {days}d")
     }
@@ -497,7 +516,11 @@ mod tests {
             "in 42m"
         );
         assert_eq!(
-            countdown(now + Duration::hours(6) + Duration::minutes(30)),
+            countdown(now + Duration::hours(6) + Duration::minutes(30) + Duration::seconds(30)),
+            "in 6h 30m"
+        );
+        assert_eq!(
+            countdown(now + Duration::hours(6) + Duration::seconds(30)),
             "in 6h"
         );
         assert_eq!(
@@ -778,14 +801,17 @@ mod tests {
     }
 
     #[test]
-    fn spinner_is_named_and_htmx_toggleable() {
+    fn spinner_is_hidden_from_screenreaders_and_htmx_toggleable() {
         let out = spinner("discover-spinner").into_string();
         assert!(out.contains(r#"id="discover-spinner""#), "{out}");
         assert!(
             out.contains(r#"class="htmx-indicator wp-spinner""#),
             "{out}"
         );
-        assert!(out.contains(r#"aria-label="Loading""#), "{out}");
+        assert!(out.contains(r#"aria-hidden="true""#), "{out}");
+        assert!(!out.contains("aria-label"), "{out}");
+        // Pico draws the glyph from this one.
+        assert!(out.contains(r#"aria-busy="true""#), "{out}");
     }
 
     #[test]

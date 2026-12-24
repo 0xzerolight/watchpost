@@ -25,7 +25,7 @@ use watchpost::config::{Config, TokenSource};
 use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
-use watchpost::state::{AppState, SyncStatus};
+use watchpost::state::{AppState, CycleAbort, SyncStatus};
 use watchpost::types::GhRepo;
 
 const REPO_A: &str = "octo/aaa";
@@ -413,7 +413,11 @@ async fn discover_error_shows_notice_not_500() {
     let token = h.csrf_token().await;
 
     let resp = h
-        .post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
+        .post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
@@ -473,7 +477,11 @@ async fn discover_with_a_closed_gate_does_not_call_github() {
     let token = h.csrf_token().await;
 
     let resp = h
-        .post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
+        .post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
@@ -515,8 +523,12 @@ async fn discover_keeps_unsaved_selections_without_saving_them() {
 
     // The form as the browser has it: A newly ticked, B newly unticked.
     let body = body_string(
-        h.post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
 
@@ -529,8 +541,56 @@ async fn discover_keeps_unsaved_selections_without_saving_them() {
         "the unsaved untick must survive the refresh; body was {body}"
     );
     assert!(body.contains("selections kept"), "body was {body}");
+    // Rendered checked, the ticks look saved to the browser; this is what stops
+    // the end of a sync from replacing them.
+    assert!(
+        body.starts_with(r#"<form id="repos-picker" data-unsaved "#),
+        "body was {body}"
+    );
     // Refresh is not Save: the db still holds the saved state.
     assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
+}
+
+/// A tracked repo can be hidden when the page renders (the token lost sight of
+/// it) and back by the time Refresh asks. The page never offered a box for it,
+/// so its absence from the form is not an untick.
+#[tokio::test]
+async fn a_tracked_repo_that_comes_back_during_a_refresh_stays_ticked() {
+    let h = harness().await;
+    h.seed(ID_A, REPO_A, true).await;
+    h.seed(ID_B, REPO_B, true).await;
+    h.state
+        .db
+        .call(|c| queries::mark_hidden(c, &[ID_B]))
+        .await
+        .unwrap();
+    mount_json(
+        &h.server,
+        "/user/repos".into(),
+        json!([repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)]),
+    )
+    .await;
+    let token = h.csrf_token().await;
+
+    let body = body_string(
+        h.post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
+    )
+    .await;
+
+    assert!(
+        body.contains(r#"name="tracked" value="2" checked"#),
+        "{body}"
+    );
+    // The next save has to know the row was shown this time.
+    assert!(
+        body.contains(r#"<input type="hidden" name="known" value="2">"#),
+        "{body}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -546,13 +606,18 @@ async fn save_toggles_tracked() {
 
     // Only B is checked: A must be untracked and B tracked.
     let resp = h
-        .post_form("/settings/repos", &format!("tracked={ID_B}"), &token)
+        .post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_B}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
 
     assert!(body.starts_with(r#"<form id="repos-picker""#), "{body}");
     assert!(body.contains("Saved"), "body was {body}");
+    assert!(!body.contains("data-unsaved"), "body was {body}");
     assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
     assert!(
         body.contains(r#"name="tracked" value="2" checked"#),
@@ -569,9 +634,34 @@ async fn save_with_no_boxes_checked_untracks_everything() {
     h.seed(ID_B, REPO_B, true).await;
     let token = h.csrf_token().await;
 
-    let resp = h.post_form("/settings/repos", "", &token).await;
+    let resp = h
+        .post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}"),
+            &token,
+        )
+        .await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(h.tracked_ids().await.is_empty());
+}
+
+/// A page rendered before a background cycle un-hid a repo posts a form that
+/// never mentions it. That silently stopped collecting it.
+#[tokio::test]
+async fn save_leaves_a_repo_the_page_did_not_show_alone() {
+    let h = harness().await;
+    h.seed(ID_A, REPO_A, true).await;
+    h.seed(ID_B, REPO_B, true).await;
+    let token = h.csrf_token().await;
+
+    let body = body_string(
+        h.post_form("/settings/repos", &format!("known={ID_A}"), &token)
+            .await,
+    )
+    .await;
+
+    assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
+    assert!(body.contains("Saved — tracking 1 repository."), "{body}");
 }
 
 /// A bare "Saved" said nothing about what was saved, or that a newly tracked
@@ -584,8 +674,12 @@ async fn saving_says_what_is_tracked_and_when_new_ones_fill_in() {
     let token = h.csrf_token().await;
 
     let body = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
     assert!(body.contains("Saved — tracking 1 repository."), "{body}");
@@ -606,8 +700,12 @@ async fn saving_says_what_is_tracked_and_when_new_ones_fill_in() {
     );
 
     let again = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
     assert!(again.contains("Saved — no changes."), "{again}");
@@ -622,8 +720,12 @@ async fn an_unticked_repo_moves_into_the_not_tracked_group_on_save() {
     let token = h.csrf_token().await;
 
     let body = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_B}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_B}"),
+            &token,
+        )
+        .await,
     )
     .await;
 
@@ -790,6 +892,61 @@ async fn sync_status_is_idle_before_any_cycle() {
     assert!(!body.contains("hx-trigger"), "body was {body}");
 }
 
+/// The picker is only as fresh as the page. The poll that finds the cycle over
+/// is what tells app.js to fetch it again; one that fired during the cycle
+/// would refetch it every two seconds.
+#[tokio::test]
+async fn only_the_poll_that_finds_the_sync_finished_asks_for_a_fresh_picker() {
+    let h = harness().await;
+    *h.state.sync.lock().unwrap() = SyncStatus::Running {
+        started: chrono::Utc::now(),
+    };
+    let running = h.get("/sync/status").await;
+    assert!(running.headers().get("hx-trigger").is_none());
+
+    // A cycle that stopped early has changed rows too.
+    for aborted in [None, Some(CycleAbort::TokenRejected)] {
+        *h.state.sync.lock().unwrap() = SyncStatus::Done {
+            finished: chrono::Utc::now(),
+            ok: 0,
+            failed: Vec::new(),
+            skipped: 0,
+            tracked: 0,
+            aborted,
+        };
+        let done = h.get("/sync/status").await;
+        assert_eq!(done.headers()["hx-trigger"], "wp-synced", "{aborted:?}");
+    }
+
+    // What app.js then asks for is the picker alone.
+    h.seed(ID_A, REPO_A, false).await;
+    let picker = body_string(h.get_hx("/settings", "repos-picker").await).await;
+    assert!(picker.starts_with(r#"<form id="repos-picker""#), "{picker}");
+    assert!(picker.contains(REPO_A), "{picker}");
+}
+
+/// The setup page sends the reader here while the first discovery is still
+/// running. The page used to ask them to load what was already loading.
+#[tokio::test]
+async fn a_first_run_says_the_repositories_are_loading() {
+    let h = harness().await;
+    *h.state.sync.lock().unwrap() = SyncStatus::Running {
+        started: chrono::Utc::now(),
+    };
+    let body = body_string(h.get("/settings").await).await;
+    assert!(
+        body.contains(r#"<div id="repos-picker"><p aria-busy="true">Loading your repositories…"#),
+        "{body}"
+    );
+    assert!(!body.contains("No repositories known yet"), "{body}");
+    assert!(!body.contains("pick repositories below"), "{body}");
+
+    h.seed(ID_A, REPO_A, false).await;
+    let known = body_string(h.get("/settings").await).await;
+    assert!(!known.contains("Loading your repositories"), "{known}");
+    assert!(known.contains(REPO_A), "{known}");
+}
+
 #[tokio::test]
 async fn done_fragment_has_no_polling_trigger() {
     let h = harness().await;
@@ -951,6 +1108,17 @@ async fn a_rejected_replacement_keeps_the_current_token() {
     assert!(slot.client.is_some());
     let body = body_string(resp).await;
     assert!(body.contains("GitHub rejected that token"), "{body}");
+    // The field says so itself, as the setup page's does.
+    assert!(body.contains(r#"aria-invalid="true""#), "{body}");
+    assert!(
+        body.contains(r#"aria-describedby="settings-token-error""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<div id="settings-token-error">"#),
+        "{body}"
+    );
+    assert!(!body.contains("ghp_bad"), "{body}");
 }
 
 /// A repo that failed under the old token can be a day into its backoff. The

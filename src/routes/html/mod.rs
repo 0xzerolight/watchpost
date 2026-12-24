@@ -100,10 +100,16 @@ pub fn base(title: &str, nav: NavItem, csrf: &CsrfToken, inner: Html) -> Html {
                     // say in it. Without JavaScript the chart area is an empty
                     // box and every edit control is dead, and nothing said
                     // why. The sentence is the one place that does, in the
-                    // info tone a notice already has.
+                    // info tone a notice already has. Setup has no charts and
+                    // no totals; what is dead there is saving the token.
                     noscript {
                         (notice(Notice::Info, html! {
-                            "Charts and editing need JavaScript; the tables and totals on this page are complete without it."
+                            @if nav == NavItem::Setup {
+                                "Setup needs JavaScript to save the token. You can set "
+                                code { "WATCHPOST_GITHUB_TOKEN" } " instead."
+                            } @else {
+                                "Charts and editing need JavaScript; the tables and totals on this page are complete without it."
+                            }
                         }))
                     }
                     (inner)

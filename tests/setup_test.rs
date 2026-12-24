@@ -229,6 +229,23 @@ async fn the_setup_page_shows_the_next_step_and_no_dead_links() {
     assert!(body.contains(r#"<div class="wp-narrow">"#), "{body}");
 }
 
+/// The shell's usual sentence speaks of charts and totals, neither of which is
+/// here; what does not work on this page is saving the token.
+#[tokio::test]
+async fn without_javascript_the_setup_page_names_the_way_round_it() {
+    let h = unconfigured_offline();
+    let body = body_string(h.get("/setup").await).await;
+
+    assert!(
+        body.contains(
+            "Setup needs JavaScript to save the token. You can set \
+             <code>WATCHPOST_GITHUB_TOKEN</code> instead."
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("Charts"), "{body}");
+}
+
 /// A bookmark or a back button must not land on a form that would silently
 /// rotate a working token.
 #[tokio::test]
@@ -306,10 +323,10 @@ async fn a_rejected_token_answers_with_the_form_alone() {
     assert!(!body.contains("<nav"), "{body}");
     assert!(!body.contains("<h1"), "{body}");
     assert_eq!(body.matches(r#"role="alert""#).count(), 1, "{body}");
-    assert!(body.contains(r#"<div id="wp-setup-error">"#), "{body}");
+    assert!(body.contains(r#"<div id="setup-token-error">"#), "{body}");
     assert!(body.contains(r#"aria-invalid="true""#), "{body}");
     assert!(
-        body.contains(r#"aria-describedby="wp-setup-error""#),
+        body.contains(r#"aria-describedby="setup-token-error""#),
         "{body}"
     );
     assert!(body.contains(" autofocus"), "{body}");
