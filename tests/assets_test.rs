@@ -654,6 +654,21 @@ async fn analytics_marks_only_its_own_nav_entry() {
     );
 }
 
+/// An asset is `public, immutable` for a year. Stored by a shared cache with a
+/// `Set-Cookie` on it, it would give every visitor the same CSRF token, so the
+/// cookie travels with pages and nothing else.
+#[tokio::test]
+async fn only_a_page_sets_the_csrf_cookie() {
+    for uri in ["/assets/app.css", "/assets/nope.js", "/health"] {
+        let resp = get(uri).await;
+        assert!(resp.headers().get("set-cookie").is_none(), "{uri}");
+    }
+    for uri in ["/repos", "/settings", "/analytics"] {
+        let resp = get(uri).await;
+        assert!(header(&resp, "set-cookie").starts_with("wp_csrf="), "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn the_repositories_page_reuses_an_existing_token() {
     let resp = app()

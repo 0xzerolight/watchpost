@@ -140,8 +140,8 @@ async fn a_client_that_asks_for_nothing_gets_the_bytes() {
 }
 
 /// `security_headers` owns `Vary`, and tower-http skips its own append when the
-/// header already names `accept-encoding`. Two identical values would be legal
-/// and harmless, which is exactly why only a count catches the regression.
+/// header already names `accept-encoding`. Naming it twice would be
+/// legal and harmless, which is exactly why only a count catches the regression.
 #[tokio::test]
 async fn vary_is_set_exactly_once() {
     for (uri, encoding) in [
@@ -157,6 +157,6 @@ async fn vary_is_set_exactly_once() {
             .iter()
             .map(|value| value.to_str().unwrap())
             .collect();
-        assert_eq!(vary, ["accept-encoding"], "{uri} {encoding:?}");
+        assert_eq!(vary, ["accept-encoding, hx-target"], "{uri} {encoding:?}");
     }
 }

@@ -26,7 +26,7 @@ Please leave a ⭐ star if watchpost is useful - it helps others find it :).
 One page per repo - the metrics on top, the events that caused them marked on every chart.
 </p>
 
-GitHub throws your traffic data away after 14 days. watchpost samples it hourly into a local SQLite file and keeps it, next to a timeline of what you did to earn it: post a release to Hacker News, add it as an event, and the spike lands under a marker instead of being a spike you no longer remember the cause of. It talks to nothing but the GitHub API.
+GitHub throws your traffic data away after 14 days. watchpost samples it hourly into a local SQLite file and keeps it, next to a timeline of what you did to earn it: post a release to Hacker News, add it as an event, and the spike lands under a marker instead of being a spike you no longer remember the cause of. It talks to nothing but GitHub.
 
 ## Install
 
@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/
 irm https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/install.ps1 | iex
 ```
 
-This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag with `WATCHPOST_REF` if you would rather not track `main`.
+This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag in the URL and in `WATCHPOST_REF` if you would rather not track `main`. That pins the script and the compose file; the image is always `latest`.
 
 ### 3. Paste a GitHub token
 
@@ -107,7 +107,8 @@ curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/
 or, in the install directory:
 
 ```sh
-docker compose pull && docker compose up -d
+docker compose pull
+docker compose up -d
 ```
 
 The database is backed up before any schema migration the new image performs, and the newest three backups are kept.
@@ -120,7 +121,7 @@ The database is backed up before any schema migration the new image performs, an
 `WATCHPOST_HOST_PORT` in the install directory's `.env` is the port on *your machine*; the installer writes it. It is deliberately not `WATCHPOST_PORT`, which is the port the binary binds *inside* the container and which the image fixes at 8080.
 
 ```sh
-WATCHPOST_HOST_PORT=9000 curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/install.sh | WATCHPOST_HOST_PORT=9000 bash
 ```
 
 </details>
@@ -128,7 +129,7 @@ WATCHPOST_HOST_PORT=9000 curl -fsSL https://raw.githubusercontent.com/0xzeroligh
 <details>
 <summary><strong>Configuration</strong></summary>
 
-All settings are environment variables, read from `.env` by compose. See [`.env.example`](.env.example).
+All settings are environment variables, read from `.env` by compose; run `docker compose up -d` to apply a change. See [`.env.example`](.env.example).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -151,7 +152,7 @@ Two more are read by compose rather than by the binary: `WATCHPOST_HOST_PORT` (t
 - **Promo event timeline** - add a post, a talk or a release announcement and it renders as a marker on every chart for that repo, so spikes have causes
 - **Stars, forks, watchers, issues and open PRs** sampled daily, with star history backfilled from the stargazers API on the first sync
 - **Release asset download counts** per tag
-- **One SQLite file, one static binary** - no database server, no CDN, no JavaScript build step. Outbound traffic goes to the GitHub API and nowhere else
+- **One SQLite file, one static binary** - no database server, no CDN, no JavaScript build step. Outbound traffic goes to GitHub and nowhere else
 - **Instant period switching** - 7, 30, 90, 365 days or all time. The whole history ships with the page, so zooming never hits the server
 - **Honest numbers** - missing days render as gaps rather than invented zeros, and uniques are never summed across days
 
@@ -189,9 +190,9 @@ More detail, and the caveats worth knowing before you draw conclusions from the 
 |-------|-----|
 | **No repositories listed** | Open **Settings**, press **Refresh from GitHub**, tick the repos you want and **Save selection**. Nothing is tracked by default. |
 | **Views and clones charts are empty** | The token is missing *Administration: read*, or the repo is not one you own or administer. `--doctor` shows the per-repo last error. |
-| **Container exits, or "unable to open database"** | `data/` is not writable by the uid the container runs as. Set `PUID`/`PGID` in the install directory's `.env` to your own uid/gid and restart. |
+| **Container exits, or "unable to open database"** | `data/` is not writable by the uid the container runs as. Set `PUID`/`PGID` in the install directory's `.env` to your own uid/gid, then run `docker compose up -d`. |
 | **Syncs stop and nothing updates** | You are rate limited. `--doctor` prints the remaining budget and the reset time. Collection resumes on its own. |
-| **"database was written by a newer build"** | You downgraded. Reinstall the newer version, or restore one of the `data/watchpost.v*.bak` files. |
+| **"database was written by a newer build"** | You downgraded. Reinstall the newer version, or restore one of the `data/watchpost.v*.bak` files ([how](SECURITY.md#backups)). |
 | **Startup fails with a timezone error** | `WATCHPOST_TZ` must be an IANA zone name such as `Europe/Madrid`, not an abbreviation or an offset. |
 | **Times look shifted** | Displayed timestamps follow `WATCHPOST_TZ`, but day buckets are always UTC - GitHub returns traffic already summed per UTC day and those buckets cannot be re-cut. |
 
