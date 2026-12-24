@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 
+use chrono::NaiveDate;
+
 use crate::types::{Event, EventSource, Release};
 
 /// The kind a release carries: the one the add form suggests, so its filter
@@ -72,19 +74,30 @@ fn title(release: &Release) -> String {
 }
 
 /// Whether the user's `event` is this release, logged by hand: a release event
-/// on the same day that names the tag or links to the release.
+/// within a day of it that names the tag or links to the release.
 ///
-/// The tag has to match because a repo can publish twice in a day. The kind
-/// has to match because a post that mentions the version, on the day it came
+/// The day either side counts because the two dates come off different clocks:
+/// a release carries its UTC day, and the add form offers the reader's own. An
+/// evening release in the Americas was logged a day early and listed twice.
+///
+/// The tag has to match because a repo can publish twice in two days. The kind
+/// has to match because a post that mentions the version, just as it came
 /// out, is a second thing that happened.
 fn logs(event: &Event, release: &Release) -> bool {
     let is_release = event.kind.as_deref().is_some_and(|kind| {
         kind.eq_ignore_ascii_case(RELEASE) || kind.eq_ignore_ascii_case(PRE_RELEASE)
     });
     is_release
-        && event.date == release.date
+        && within_a_day(&event.date, &release.date)
         && (names_tag(&event.title, &release.tag)
             || (event.url.is_some() && event.url == release.url))
+}
+
+fn within_a_day(a: &str, b: &str) -> bool {
+    match (a.parse::<NaiveDate>(), b.parse::<NaiveDate>()) {
+        (Ok(a), Ok(b)) => (a - b).num_days().abs() <= 1,
+        _ => false,
+    }
 }
 
 /// Whether one of the words of `text` is `tag`, give or take a leading `v`,
@@ -177,17 +190,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_same_release_on_the_same_day_counts_as_logged() {
-        let shipped = [release(10, "2026-08-03", "v1.2")];
+    fn only_the_same_release_within_a_day_counts_as_logged() {
+        let shipped = [release(10, "2026-08-01", "v1.2")];
+        // The reader's own day can be either side of the UTC one.
+        for date in ["2026-07-31", "2026-08-01", "2026-08-02"] {
+            let typed = event(1, date, "v1.2", Some("release"));
+            assert_eq!(merge(1, vec![typed], &shipped).len(), 1, "{date}");
+        }
         for (date, title, kind) in [
-            // The day's other release.
-            ("2026-08-03", "v1.2.1", Some("release")),
-            ("2026-08-03", "v1.2-rc1", Some("release")),
-            ("2026-08-03", "Big news", Some("release")),
+            // Another release, the same day or the next.
+            ("2026-08-01", "v1.2.1", Some("release")),
+            ("2026-08-01", "v1.2-rc1", Some("release")),
+            ("2026-08-01", "Big news", Some("release")),
+            ("2026-08-02", "v1.2.1", Some("release")),
             // A post about the release is its own event.
-            ("2026-08-03", "Show HN: v1.2", Some("hn")),
-            ("2026-08-03", "v1.2", None),
-            ("2026-08-04", "v1.2", Some("release")),
+            ("2026-08-01", "Show HN: v1.2", Some("hn")),
+            ("2026-08-01", "v1.2", None),
+            ("2026-07-30", "v1.2", Some("release")),
+            ("2026-08-03", "v1.2", Some("release")),
         ] {
             let merged = merge(1, vec![event(1, date, title, kind)], &shipped);
             assert_eq!(merged.len(), 2, "{title:?} on {date} hid the release");
