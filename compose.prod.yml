@@ -3,7 +3,8 @@
 # for developing on watchpost rather than running it.
 services:
   watchpost:
-    image: ghcr.io/0xzerolight/watchpost:latest
+    # The installer writes WATCHPOST_VERSION to .env when it is pinned to a release.
+    image: ghcr.io/0xzerolight/watchpost:${WATCHPOST_VERSION:-latest}
     container_name: watchpost
     # Loopback only: watchpost has no authentication, so anything that can
     # reach this port has full read/write — including the form that sets the
