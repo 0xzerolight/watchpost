@@ -2,14 +2,15 @@
 //! GitHub half against a wiremock `/rate_limit` — no live network, no
 //! captured stdout (the report is built as a string and printed separately).
 
-use std::path::PathBuf;
+mod common;
+
 use std::time::Duration;
 
 use serde_json::json;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
-use chrono_tz::Tz;
+use common::mock_rate_limit;
 use watchpost::config::{Config, TokenSource};
 use watchpost::db::Db;
 use watchpost::db::queries;
@@ -25,14 +26,7 @@ const SECRET_TOKEN: &str = "ghp_SECRETSECRETSECRET1234";
 fn config_for(api_base: &str) -> Config {
     Config {
         github_token: Some(SECRET_TOKEN.to_string()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".to_string(),
-        port: 8080,
-        log_level: "info".to_string(),
-        github_api_base: api_base.parse().unwrap(),
-        github_page_base: Some(api_base.parse().unwrap()),
-        timezone: Tz::UTC,
+        ..common::config(api_base.parse().unwrap())
     }
 }
 
@@ -51,16 +45,6 @@ fn rate_limit_body(remaining: i64) -> serde_json::Value {
         },
         "rate": { "limit": 5000, "remaining": remaining, "used": 5000 - remaining, "reset": 0 }
     })
-}
-
-async fn mock_rate_limit(status: u16, body: serde_json::Value) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/rate_limit"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
-    server
 }
 
 fn seeded_db() -> Db {

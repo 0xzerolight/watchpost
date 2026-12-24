@@ -14,23 +14,19 @@
 //! through the add form), and an event can only ever be reached through the
 //! repo that owns it.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use serde_json::{Value, json};
+use serde_json::json;
 use tower::ServiceExt;
-use url::Url;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
-use watchpost::gh_client::GhClient;
-use watchpost::routes::router;
-use watchpost::state::AppState;
-use watchpost::types::{Event, GhRepo, Release, StatSnapshot, TrafficDay, TrafficKind};
+use common::{
+    Harness, at, body_string, days_ago, gh_repo, harness, island, minted_token, store_repo, today,
+    with_csrf,
+};
+use watchpost::db::queries;
+use watchpost::types::{Event, Release, TrafficDay, TrafficKind};
 
 const REPO_A: &str = "octo/aaa";
 const ID_A: i64 = 1;
@@ -41,64 +37,11 @@ const ID_B: i64 = 2;
 // Harness
 // ---------------------------------------------------------------------------
 
-struct Harness {
-    app: Router,
-    state: Arc<AppState>,
-}
-
-/// The GitHub client points at a dead address: editing events is a local
-/// sqlite operation and must never spend a GitHub request.
-fn harness() -> Harness {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    ));
-    Harness {
-        app: router(Arc::clone(&state)),
-        state,
-    }
-}
-
 impl Harness {
-    async fn get(&self, uri: &str) -> axum::response::Response {
-        self.app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-    }
-
     /// A fresh CSRF token, taken the way a browser gets its first one: any page
     /// asked for without the cookie answers with a `Set-Cookie` carrying it.
     async fn csrf(&self) -> String {
-        let resp = self.get("/repos").await;
-        resp.headers()
-            .get("set-cookie")
-            .expect("a cookie-less page load must mint a token")
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .trim()
-            .strip_prefix("wp_csrf_http=")
-            .unwrap()
-            .to_owned()
+        minted_token(&self.get("/repos").await)
     }
 
     /// A form-encoded mutation carrying both halves of the double-submit token.
@@ -133,9 +76,7 @@ impl Harness {
             .uri(uri)
             .header("content-type", "application/x-www-form-urlencoded");
         if let Some(token) = token {
-            req = req
-                .header("cookie", format!("wp_csrf_http={token}"))
-                .header("x-csrf-token", token);
+            req = with_csrf(req, token);
         }
         self.app
             .clone()
@@ -145,27 +86,7 @@ impl Harness {
     }
 
     async fn seed_repo(&self, id: i64, name: &str) {
-        let repo: GhRepo = serde_json::from_value(json!({
-            "id": id,
-            "full_name": name,
-            "description": "a repo",
-            "homepage": null,
-            "archived": false,
-            "fork": false,
-            "stargazers_count": 10,
-            "forks_count": 4,
-            "subscribers_count": 3,
-            "open_issues_count": 5,
-        }))
-        .unwrap();
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_repo(c, &repo)?;
-                queries::set_tracked(c, id, true)
-            })
-            .await
-            .unwrap();
+        store_repo(&self.state.db, gh_repo(id, name), true).await;
     }
 
     async fn events(&self, repo_id: i64) -> Vec<Event> {
@@ -196,21 +117,6 @@ impl Harness {
             .unwrap();
     }
 
-    /// One day's star count, as a sync's snapshot records it.
-    async fn seed_stars(&self, repo_id: i64, date: String, stars: i64) {
-        self.state
-            .db
-            .call(move |c| {
-                let snapshot = StatSnapshot {
-                    stars: Some(stars),
-                    ..StatSnapshot::default()
-                };
-                queries::upsert_stats(c, repo_id, &date, &snapshot)
-            })
-            .await
-            .unwrap();
-    }
-
     /// Create one event through the handler and hand back its row id.
     async fn create(&self, repo_id: i64, fields: &[(&str, &str)]) -> i64 {
         let resp = self
@@ -232,40 +138,6 @@ impl Harness {
 }
 
 type Response = axum::response::Response;
-
-async fn body_string(resp: Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-fn days_ago(n: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::days(n))
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-fn today() -> String {
-    days_ago(0)
-}
-
-fn island(body: &str, id: &str) -> Value {
-    let open = format!(r#"<script type="application/json" id="{id}">"#);
-    let rest = body
-        .split(&open)
-        .nth(1)
-        .unwrap_or_else(|| panic!("no {id} island in {body}"));
-    let json = rest.split("</script>").next().expect("island must close");
-    serde_json::from_str(json).unwrap_or_else(|e| panic!("bad {id} json {json:?}: {e}"))
-}
-
-/// Position of `needle`, for asserting relative row order.
-fn at(haystack: &str, needle: &str) -> usize {
-    haystack
-        .find(needle)
-        .unwrap_or_else(|| panic!("{needle:?} not found in {haystack}"))
-}
 
 /// The value of the first `name="..."` attribute occurrence's owning tag is
 /// awkward to parse; this pulls out an attribute value by its opening quote
