@@ -279,6 +279,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // The row that says a kind filter hid everything. It ships `hidden`,
         // so without the client half the table is a bare header.
         "[data-filter-empty]",
+        // An event added under a muted kind lifts the filter; without this the
+        // list closes again over a backdated one.
+        "unmutedBySave",
         // An event row is a table row, not a form, so Enter in one of its
         // fields submits nothing without this listener.
         "tr.wp-edit-row",

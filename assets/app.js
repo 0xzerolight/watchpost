@@ -594,7 +594,11 @@
    * An event the reader has just added or saved must show, or "Event added."
    * sits above a list without it. Its kind is unmuted before the swap, so the
    * `applyFilter` that follows renders the row, its chip and its marker.
+   * `unmutedBySave` tells the settle that follows to leave the list open, since
+   * the row may be one of the older ones a closed list hides.
    */
+  var unmutedBySave = false;
+
   document.addEventListener("htmx:beforeSwap", function (evt) {
     var config = evt.detail.requestConfig;
     if (
@@ -603,7 +607,9 @@
       (config.verb === "post" || config.verb === "put")
     ) {
       // Trimmed as the server trims it.
-      hiddenKinds.delete((config.formData.get("kind") || "").trim());
+      unmutedBySave = hiddenKinds.delete(
+        (config.formData.get("kind") || "").trim(),
+      );
     }
   });
 
@@ -2551,8 +2557,9 @@
    *
    * The events table is the exception, on purpose. A mutation re-renders the
    * section and the list closes again, unless the row just saved is one of the
-   * older ones (closing would hide what the reader just changed) or a kind
-   * filter is on (a filtered view must never be silently partial).
+   * older ones (closing would hide what the reader just changed), a kind filter
+   * is on (a filtered view must never be silently partial), or the save itself
+   * lifted that filter (the row it brought back may be an older one).
    */
   var EVENTS_TABLE = "wp-events-table";
   var openTables = new Set();
@@ -2694,10 +2701,12 @@
       openTables.delete(EVENTS_TABLE);
       if (
         (saved && saved.classList.contains("wp-more-row")) ||
-        hiddenKinds.size > 0
+        hiddenKinds.size > 0 ||
+        unmutedBySave
       ) {
         openTables.add(EVENTS_TABLE);
       }
+      unmutedBySave = false;
       initMore(target);
     }
   });
