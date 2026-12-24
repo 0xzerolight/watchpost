@@ -382,11 +382,6 @@
   flex-basis: 100%;
 }
 
-/* More open issues is not good news and fewer is not bad: plain ink. */
-.wp-kpi-neutral :is(.wp-delta-up, .wp-delta-down) {
-  color: inherit;
-}
-
 /*
  * Two columns on a phone, with an odd last tile taking the whole row. Three
  * tiles used to read as a pair plus an orphan with a hole beside it.

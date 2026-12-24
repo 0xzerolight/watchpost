@@ -21,7 +21,8 @@ use crate::charts::OptionalChart;
 use crate::routes::html::{
     ALL_DAYS, Notice, PERIOD_COUNT, PERIODS, Placement, announced, date_stamp, delta_badge,
     empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
-    kind_class, period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
+    kind_class, neutral_delta_badge, period_select, plural, render_markdown, signed, slash_breaks,
+    spinner, table_wrap,
 };
 use crate::series::{growth, last_observed, per_period, sum_observed};
 use crate::types::{Event, PopularItem, PopularKind, RepoOverview};
@@ -935,8 +936,8 @@ fn kpi_group(view: &RepoView, name: &str, class: &str, cards: &[Card], default_i
 /// empty caption rather than one vouching for a dash.
 ///
 /// Open issues and open PRs are backlogs, where more is neither good nor bad,
-/// so `wp-kpi-neutral` keeps their change in plain ink rather than in the green
-/// and red the other tiles use.
+/// so [`neutral_delta_badge`] keeps their change in plain ink rather than in the
+/// green and red the other tiles use.
 fn kpi_tile(
     title: &str,
     canvas_id: &str,
@@ -953,12 +954,12 @@ fn kpi_tile(
         (KpiValue::PerPeriod(values), None) => values,
         (KpiValue::Level(_), None) => &[None; PERIOD_COUNT],
     };
-    let class = match canvas_id {
-        "chart_issues" | "chart_prs" => "wp-kpi wp-kpi-neutral",
-        _ => "wp-kpi",
+    let badge = match canvas_id {
+        "chart_issues" | "chart_prs" => neutral_delta_badge,
+        _ => delta_badge,
     };
     html! {
-        button type="button" class=(class) data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
+        button type="button" class="wp-kpi" data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
             span class="wp-kpi-label wp-muted wp-small" { (title) }
             strong class="wp-kpi-value" {
                 @match value {
@@ -976,7 +977,7 @@ fn kpi_tile(
             }
             span class="wp-kpi-foot" {
                 @if let Some(values) = delta {
-                    (delta_badge(values, days))
+                    (badge(values, days))
                 }
                 (kpi_caption(covered, since, days))
             }
@@ -2568,23 +2569,24 @@ mod tests {
     #[test]
     fn open_issues_and_prs_change_in_neutral_ink() {
         let mut payload = payload(7, Some(3));
-        payload.series.forks = Some(vec![Some(4)]);
-        payload.series.watchers = Some(vec![Some(4)]);
-        payload.series.issues = Some(vec![Some(4)]);
-        payload.series.prs = Some(vec![Some(4)]);
+        payload.series.forks = Some(vec![Some(4), Some(6)]);
+        payload.series.watchers = Some(vec![Some(6), Some(4)]);
+        payload.series.issues = Some(vec![Some(4), Some(6)]);
+        payload.series.prs = Some(vec![Some(6), Some(4)]);
         let kpis = KpiData::of(&payload.series, &[]);
         let repo = repo();
         let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
-        for (id, class) in [
-            ("chart_forks", "wp-kpi"),
-            ("chart_watchers", "wp-kpi"),
-            ("chart_issues", "wp-kpi wp-kpi-neutral"),
-            ("chart_prs", "wp-kpi wp-kpi-neutral"),
+        for (id, badge) in [
+            ("chart_forks", r#"class="wp-delta wp-delta-up">+2<"#),
+            ("chart_watchers", r#"class="wp-delta wp-delta-down">−2<"#),
+            ("chart_issues", r#"class="wp-delta">+2<"#),
+            ("chart_prs", r#"class="wp-delta">−2<"#),
         ] {
-            assert!(
-                out.contains(&format!(r#"class="{class}" data-kpi-tile="{id}""#)),
-                "{id}: {out}"
-            );
+            let tile = out
+                .split("<button")
+                .find(|tile| tile.contains(&format!(r#"data-kpi-tile="{id}""#)))
+                .expect("a tile for the metric");
+            assert!(tile.contains(badge), "{id}: {tile}");
         }
     }
 
