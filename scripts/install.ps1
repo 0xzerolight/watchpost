@@ -126,7 +126,10 @@ try {
         }
     }
     if (-not $up) {
-        Write-Warn "No answer yet on /health. Check: cd $Dir; docker compose logs"
+        Write-Fail 'watchpost did not answer on /health within 30 seconds.'
+        Write-Host ''
+        Write-Host "  Check the log: cd $Dir; docker compose logs"
+        exit 1
     }
 } finally {
     Pop-Location

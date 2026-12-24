@@ -158,7 +158,10 @@ for _ in $(seq 1 30); do
 done
 
 if ! curl -sf "http://localhost:${PORT}/health" >/dev/null 2>&1; then
-    warn "No answer yet on /health. Check: cd ${INSTALL_DIR} && docker compose logs"
+    error "watchpost did not answer on /health within 30 seconds."
+    echo ""
+    echo "  Check the log: cd ${INSTALL_DIR} && docker compose logs"
+    exit 1
 fi
 
 # --- Desktop integration (Linux only) ---
