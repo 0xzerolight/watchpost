@@ -357,6 +357,12 @@ async fn the_htmx_config_asset_carries_every_setting() {
     let body = body_string(resp).await;
 
     assert!(body.contains("htmx.config.historyCacheSize = 0"), "{body}");
+    // Without this a history miss swaps the body instead of loading the page,
+    // and nothing builds the charts in it.
+    assert!(
+        body.contains("htmx.config.refreshOnHistoryMiss = true"),
+        "{body}"
+    );
     assert!(
         body.contains("htmx.config.includeIndicatorStyles = false"),
         "{body}"
@@ -648,6 +654,21 @@ async fn analytics_marks_only_its_own_nav_entry() {
         body.contains(r#"<a href="/analytics" aria-current="page">Analytics</a>"#),
         "{body}"
     );
+}
+
+/// An asset is `public, immutable` for a year. Stored by a shared cache with a
+/// `Set-Cookie` on it, it would give every visitor the same CSRF token, so the
+/// cookie travels with pages and nothing else.
+#[tokio::test]
+async fn only_a_page_sets_the_csrf_cookie() {
+    for uri in ["/assets/app.css", "/assets/nope.js", "/health"] {
+        let resp = get(uri).await;
+        assert!(resp.headers().get("set-cookie").is_none(), "{uri}");
+    }
+    for uri in ["/repos", "/settings", "/analytics"] {
+        let resp = get(uri).await;
+        assert!(header(&resp, "set-cookie").starts_with("wp_csrf="), "{uri}");
+    }
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 # Data and local state
-data/*.db*
+/data/
 *.bak
 
 # Environment variables (may contain API keys)

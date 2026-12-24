@@ -1292,10 +1292,6 @@ async fn events_data_island_carries_the_markers() {
     assert_eq!(markers[0]["date"], json!(days_ago(2)));
     assert_eq!(markers[0]["kind"], json!("hn"));
     assert_eq!(markers[0]["title"], json!("Show HN: watchpost"));
-    assert_eq!(
-        markers[0]["url"],
-        json!("https://news.ycombinator.com/item?id=1")
-    );
     assert!(markers[0]["id"].is_i64(), "markers were {markers:?}");
 
     // The read-only table renders the event with its kind badge.
@@ -1356,4 +1352,18 @@ async fn markup_escapes_repo_and_referrer_names() {
     assert!(!body.contains("<script>alert(1)"), "body was {body}");
     assert!(!body.contains("<img src=x>"), "body was {body}");
     assert!(body.contains("&lt;script&gt;"), "body was {body}");
+}
+
+/// Junk in `days` already falls back, but a repeated key fails the extractor
+/// itself, whose own answer is a text/plain 400.
+#[tokio::test]
+async fn a_repeated_query_key_falls_back_to_the_default() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_stars(ID_A, days_ago(0), 3).await;
+
+    let resp = h.get("/repos/1?days=7&days=30").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let payload = island(&body_string(resp).await, "chart-data");
+    assert_eq!(payload["days"], json!(-1));
 }

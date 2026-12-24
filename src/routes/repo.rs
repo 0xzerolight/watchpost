@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use maud::Html;
@@ -33,7 +34,7 @@ use crate::routes::html::{ALL_MIN_DAYS, NavItem, base, get_hx_target, parse_days
 use crate::state::AppState;
 use crate::types::{Event, Metric, PopularItem, PopularKind, RepoOverview};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct RepoParams {
     /// Kept as a string so an unparseable value falls back to the default
     /// instead of failing the extractor with a 400 — see [`parse_days`].
@@ -63,13 +64,18 @@ enum Fragment {
 ///   URL opens on the full history instead of an arbitrary window.
 /// * `rsort`/`rdir` and `psort`/`pdir` order the referrer and path tables. Both
 ///   are allowlisted the same way (see [`Sort::parse`]).
+///
+/// A repeated key is the one thing the all-optional params still reject, so the
+/// rejection is taken here and read as no parameters at all: axum's own answer
+/// is a text/plain 400.
 pub async fn repo_page(
     State(state): State<Arc<AppState>>,
     PathId(repo_id): PathId<i64>,
-    Query(params): Query<RepoParams>,
+    params: Result<Query<RepoParams>, QueryRejection>,
     csrf: CsrfToken,
     headers: HeaderMap,
 ) -> Result<Html, AppError> {
+    let Query(params) = params.unwrap_or_default();
     let selected = parse_days(params.days.as_deref());
     let refs_sort = Sort::parse(
         PopularKind::Referrers,

@@ -2,7 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # Auto-merges are made with GITHUB_TOKEN, and its pushes start no workflow, so
+  # without this main would go untested. It also keeps a main cache that pull
+  # requests can restore from.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+# A new push to a pull request cancels the run it replaces. Everything else gets
+# a group of its own, so no run on main is cancelled or queued behind another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -65,9 +78,32 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: docker build
-        run: docker build .
+        run: docker build -t watchpost:ci .
+
+      # A build alone does not touch the entrypoint, su-exec or the binary on
+      # the runtime image's Alpine. No token: /health answers without one.
+      - name: Run the image
+        run: |
+          set -euo pipefail
+          docker run -d --name watchpost -p 127.0.0.1:8080:8080 watchpost:ci
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.1:8080/health && break
+            sleep 1
+          done
+          curl -sSf http://127.0.0.1:8080/health
+          # The entrypoint execs the binary, so the server is PID 1.
+          uid="$(docker exec watchpost awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          echo "server uid: $uid"
+          [ "$uid" = "1000" ]
+
+      - name: Container log
+        if: failure()
+        run: docker logs watchpost
 
   audit:
+    # On a schedule the action opens issues instead of failing, and
+    # security-relock.yml already audits daily.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read

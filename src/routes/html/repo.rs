@@ -19,8 +19,8 @@ use serde::Serialize;
 
 use crate::routes::html::{
     ALL_DAYS, Notice, PERIOD_COUNT, PERIODS, Placement, announced, date_stamp, delta_badge,
-    empty_row, empty_state, error_glyph, field, field_compact, json_script, kind_class,
-    period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
+    empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
+    kind_class, period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
 };
 use crate::series::{growth, last_observed, per_period, sum_observed};
 use crate::types::{Event, PopularItem, PopularKind, RepoOverview};
@@ -349,8 +349,8 @@ fn impact_line(impact: &EventImpact) -> Html {
     let stars = impact.stars_before.zip(impact.stars_after);
     html! {
         div class="wp-impact wp-muted wp-small" {
-            "Views/day " (before)
-            " → " (after)
+            "Views/day " (grouped(before))
+            " → " (grouped(after))
             @if let Some(percent) = percent {
                 " (" (signed(percent)) "%)"
             }
@@ -376,7 +376,6 @@ pub struct EventMarker {
     pub date: String,
     pub kind: Option<String>,
     pub title: String,
-    pub url: Option<String>,
 }
 
 impl From<&Event> for EventMarker {
@@ -386,7 +385,6 @@ impl From<&Event> for EventMarker {
             date: e.date.clone(),
             kind: e.kind.clone(),
             title: e.title.clone(),
-            url: e.url.clone(),
         }
     }
 }
@@ -797,8 +795,7 @@ fn charts_section(view: &RepoView) -> Html {
                 (kpi_row(view, default_id))
                 (hero_charts(&view.payload.series, default_id))
                 // Data only — the charts are built by app.js on
-                // `DOMContentLoaded`, and rebuilt from this island if a swap
-                // ever delivers a new one.
+                // `DOMContentLoaded` from this island.
                 (json_script("chart-data", view.payload))
             } @else {
                 (empty_state("No metrics yet — charts appear after the first sync.", None))
@@ -866,12 +863,12 @@ fn kpi_tile(
             strong class="wp-kpi-value" {
                 @match value {
                     KpiValue::Level(level) => {
-                        @match level { Some(n) => (n), None => "—" }
+                        (figure(level))
                     }
                     KpiValue::PerPeriod(values) => {
                         @for ((period, _), value) in PERIODS.iter().zip(values) {
                             span data-period-value=(period) hidden[*period != days] {
-                                @match value { Some(n) => (n), None => "—" }
+                                (figure(*value))
                             }
                         }
                     }
@@ -997,8 +994,8 @@ pub fn popular_table(kind: PopularKind, rows: &[PopularItem], params: &PopularPa
                 @for (i, row) in rows.iter().enumerate() {
                     tr class=[(i >= SHOWN_ROWS).then_some("wp-more-row")] {
                         (name_cell(kind, row, params.repo_name, share_step(row.count, largest)))
-                        td { (row.count) }
-                        td { (row.uniques) }
+                        td { (grouped(row.count)) }
+                        td { (grouped(row.uniques)) }
                     }
                 }
             }
