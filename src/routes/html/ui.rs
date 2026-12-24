@@ -220,12 +220,13 @@ pub fn table_wrap(table: Html) -> Html {
 
 /// An htmx busy indicator, targeted by `hx-indicator="#{id}"`.
 ///
-/// htmx toggles `.htmx-indicator` visibility itself; the label is here because
-/// the element is otherwise empty and a spinner with no accessible name is
-/// invisible to a screenreader rather than merely decorative.
+/// htmx toggles `.htmx-indicator` by opacity alone, so the element is in the
+/// page, idle, all the time. It is `aria-hidden` because a label on it stood
+/// beside every button as a permanent "Loading". `aria-busy` stays: Pico draws
+/// the glyph from it.
 pub fn spinner(id: &str) -> Html {
     html! {
-        span id=(id) class="htmx-indicator wp-spinner" aria-busy="true" aria-label="Loading" {}
+        span id=(id) class="htmx-indicator wp-spinner" aria-busy="true" aria-hidden="true" {}
     }
 }
 
@@ -753,14 +754,17 @@ mod tests {
     }
 
     #[test]
-    fn spinner_is_named_and_htmx_toggleable() {
+    fn spinner_is_hidden_from_screenreaders_and_htmx_toggleable() {
         let out = spinner("discover-spinner").into_string();
         assert!(out.contains(r#"id="discover-spinner""#), "{out}");
         assert!(
             out.contains(r#"class="htmx-indicator wp-spinner""#),
             "{out}"
         );
-        assert!(out.contains(r#"aria-label="Loading""#), "{out}");
+        assert!(out.contains(r#"aria-hidden="true""#), "{out}");
+        assert!(!out.contains("aria-label"), "{out}");
+        // Pico draws the glyph from this one.
+        assert!(out.contains(r#"aria-busy="true""#), "{out}");
     }
 
     #[test]
