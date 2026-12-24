@@ -509,7 +509,8 @@
    *   - a kind chip is a mute toggle; `aria-pressed="true"` means "showing",
    *     which is the state the server renders every chip in;
    *   - the "All" chip (`kind === null`) is a reset, not a toggle: it clears
-   *     every mute and is pressed exactly when nothing is muted;
+   *     every mute, is pressed exactly when nothing is muted, and does nothing
+   *     then;
    *   - kind-less events have no chip of their own, so nothing can mute them
    *     individually. They stay visible and only ever return to view with the
    *     rest under "All" — deliberately, since a filter row that cannot name
@@ -527,6 +528,9 @@
   }
 
   function toggleKind(kind) {
+    if (kind === null && hiddenKinds.size === 0) {
+      return;
+    }
     // A filter over a list that hides its older rows would hide matches with
     // them, so every chip press shows the whole list first: a filtered view is
     // never silently partial.
@@ -554,6 +558,13 @@
         row.hidden = isHidden(row.dataset.kind);
       });
 
+    var empty = document.querySelector("#events-section [data-filter-empty]");
+    if (empty) {
+      empty.hidden = !!empty.parentElement.querySelector(
+        "tr:not([hidden]):not([data-filter-empty])",
+      );
+    }
+
     // Each chip names its own kind in an attribute, so nothing here depends on
     // the chips' order or on their labels — a kind literally called "All" is
     // just another `data-chip-kind`.
@@ -565,6 +576,23 @@
 
     redrawMarkers();
   }
+
+  /*
+   * An event the reader has just added or saved must show, or "Event added."
+   * sits above a list without it. Its kind is unmuted before the swap, so the
+   * `applyFilter` that follows renders the row, its chip and its marker.
+   */
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    var config = evt.detail.requestConfig;
+    if (
+      evt.detail.target.id === "events-section" &&
+      evt.detail.xhr.status === 200 &&
+      (config.verb === "post" || config.verb === "put")
+    ) {
+      // Trimmed as the server trims it.
+      hiddenKinds.delete((config.formData.get("kind") || "").trim());
+    }
+  });
 
   function redrawMarkers() {
     live.forEach(function (chart) {

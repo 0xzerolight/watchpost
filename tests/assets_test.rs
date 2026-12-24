@@ -266,6 +266,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         "data-confirm-title",
         "data-confirm-label",
         "data-confirm-danger",
+        // The row that says a kind filter hid everything. It ships `hidden`,
+        // so without the client half the table is a bare header.
+        "[data-filter-empty]",
         // An event row is a table row, not a form, so Enter in one of its
         // fields submits nothing without this listener.
         "tr.wp-edit-row",

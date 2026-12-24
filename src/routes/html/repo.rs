@@ -1298,7 +1298,13 @@ pub fn events_section(view: &EventsView) -> Html {
 }
 
 /// The kind filter row: one chip per distinct kind, plus the implicit "all".
+///
+/// With no kinds there is nothing to filter by, and a lone "All" would be a
+/// button that does nothing, so the row is absent.
 fn kind_chips(kinds: &[String]) -> Html {
+    if kinds.is_empty() {
+        return html! {};
+    }
     html! {
         div class="wp-row wp-gap-1" role="group" aria-label="Filter events by kind" {
             (kind_chip(None))
@@ -1474,6 +1480,14 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                         impact.and_then(|series| event_impact(series, event, events)).as_ref(),
                     ))
                 }
+                // Shown by `applyFilter` when the kind filter leaves no row.
+                // Without it the table was a bare header, which reads as a
+                // repo with no events.
+                tr class="wp-filter-empty" data-filter-empty hidden {
+                    td colspan="4" class="wp-muted" {
+                        "All kinds are hidden. Press All to show them."
+                    }
+                }
             }
             @if more {
                 tfoot class="wp-more-foot" {
@@ -1598,18 +1612,24 @@ fn row_context(event: &Event) -> Html {
 /// with the submitted values and their messages (see `reject_update` in
 /// `routes::events`), and a rejected submission has no `Event` to point at —
 /// its whole problem is that it never became one.
+///
+/// Unlike [`event_row`] it carries no `data-kind`, so the kind filter cannot
+/// hide it. The kind in it is the one being typed, and a rejected save under a
+/// muted kind used to vanish with its error messages. Skipping the row by its
+/// class in `applyFilter` was the rejected alternative: htmx keeps the old
+/// row's `class` on the new one until settle, after the filter has run.
 pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html {
     let base = format!("/repos/{repo_id}/events/{event_id}");
     let errors = &values.errors;
-    // The column headers are not labels — they name the column, not the control
-    // — so each input carries its own, hidden on screen because the header
-    // above it already says the same word.
+    // Title, Link and Notes share the "Event" column, so their labels show:
+    // nothing else on screen tells the three boxes apart. Date and Kind sit
+    // under headers that say the same word, so theirs are hidden, until the
+    // phone layout drops the headers and app.css shows them.
     let id = |name: &str| format!("ev-{event_id}-{name}");
     let (date, kind, title, url, notes) =
         (id("date"), id("kind"), id("title"), id("url"), id("notes"));
     html! {
-        tr id=(format!("event-row-{event_id}")) class="wp-edit-row"
-            data-kind=[(!values.kind.is_empty()).then_some(values.kind.as_str())] {
+        tr id=(format!("event-row-{event_id}")) class="wp-edit-row" {
             td {
                 (field_compact(&date, "Date", errors.date.as_deref(), html! {
                     input type="date" id=(date) name="date" value=(values.date) required
@@ -1626,17 +1646,17 @@ pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html 
                 }))
             }
             td {
-                (field_compact(&title, "Title", errors.title.as_deref(), html! {
+                (field(&title, "Title", errors.title.as_deref(), html! {
                     input type="text" id=(title) name="title" value=(values.title) required
                         aria-invalid=[errors.title.is_some().then_some("true")]
                         aria-describedby=[errors.title.is_some().then(|| format!("{title}-error"))];
                 }))
-                (field_compact(&url, "Link", errors.url.as_deref(), html! {
+                (field(&url, "Link", errors.url.as_deref(), html! {
                     input type="url" id=(url) name="url" placeholder="https://…" value=(values.url)
                         aria-invalid=[errors.url.is_some().then_some("true")]
                         aria-describedby=[errors.url.is_some().then(|| format!("{url}-error"))];
                 }))
-                (field_compact(&notes, "Notes", None, html! {
+                (field(&notes, "Notes", None, html! {
                     textarea id=(notes) name="notes" rows="3" { (values.notes) }
                 }))
             }
@@ -2473,9 +2493,10 @@ mod tests {
 
     #[test]
     fn a_flash_renders_once_as_a_polite_notice() {
+        let kinds = ["hn".to_owned()];
         let view = EventsView {
             flash: Some("Event added."),
-            ..events_view(&[], &[])
+            ..events_view(&[], &kinds)
         };
         let out = events_section(&view).into_string();
         // No role: a status inserted with the swap is not reliably heard.
@@ -2759,6 +2780,27 @@ mod tests {
     }
 
     #[test]
+    fn a_section_without_kinds_has_no_filter_row() {
+        let out = events_section(&events_view(&numbered_events(1), &[])).into_string();
+        assert!(!out.contains("data-chip-all"), "out was {out}");
+        assert!(!out.contains("Filter events by kind"), "out was {out}");
+    }
+
+    /// The server renders everything showing, so the message waits `hidden`
+    /// for the client, and takes no `data-kind` the filter could match.
+    #[test]
+    fn the_table_carries_a_hidden_row_for_a_filter_that_leaves_nothing() {
+        let out =
+            events_section(&events_view(&numbered_events(1), &["hn".to_owned()])).into_string();
+        assert!(
+            out.contains(
+                r#"<tr class="wp-filter-empty" data-filter-empty hidden><td colspan="4" class="wp-muted">All kinds are hidden. Press All to show them.</td></tr></tbody>"#
+            ),
+            "out was {out}"
+        );
+    }
+
+    #[test]
     fn a_kind_called_all_gets_its_own_chip() {
         let kinds = vec!["All".to_owned()];
         let out = events_section(&events_view(&[], &kinds)).into_string();
@@ -2844,11 +2886,11 @@ mod tests {
         assert_eq!(out.matches("<td").count(), 4, "out was {out}");
         assert!(out.contains("<strong>bold</strong>"), "out was {out}");
 
-        // The edit row keeps the id and kind attributes, so the marker code
-        // sees the same contract mid-edit.
+        // The edit row keeps the id, so a marker click still finds it, and
+        // drops the kind, so a muted kind cannot hide a row being corrected.
         let form = event_form_row(1, event.id, &EventDraft::from(&event)).into_string();
         assert!(
-            form.starts_with(r#"<tr id="event-row-7" class="wp-edit-row" data-kind="release""#),
+            form.starts_with(r#"<tr id="event-row-7" class="wp-edit-row">"#),
             "form was {form}"
         );
         assert!(
@@ -2858,13 +2900,6 @@ mod tests {
         // A clean edit row carries no leftover messages.
         assert!(!form.contains(r#"role="alert""#), "form was {form}");
         assert!(!form.contains("aria-invalid"), "form was {form}");
-        // Every control is named, out of the way rather than out of the DOM:
-        // the column header is not a label, so without these the row is five
-        // unnamed boxes.
-        assert!(
-            form.contains(r#"<label for="ev-7-notes" class="wp-visually-hidden">Notes</label>"#),
-            "form was {form}"
-        );
         assert!(form.contains(r#"id="ev-7-title""#), "form was {form}");
         // Four cells like the display row, the notes under title and link.
         assert_eq!(form.matches("<td").count(), 4, "form was {form}");
@@ -2983,6 +3018,27 @@ mod tests {
             "out was {out}"
         );
         assert_eq!(out.matches("aria-invalid").count(), 2, "out was {out}");
+    }
+
+    /// Three boxes stacked in one "Event" column need their names on screen;
+    /// Date and Kind have a column header each.
+    #[test]
+    fn the_edit_row_shows_the_labels_its_column_header_does_not() {
+        let out = event_form_row(1, 7, &EventDraft::default()).into_string();
+        for (name, label) in [("title", "Title"), ("url", "Link"), ("notes", "Notes")] {
+            assert!(
+                out.contains(&format!(r#"<label for="ev-7-{name}">{label}</label>"#)),
+                "out was {out}"
+            );
+        }
+        for (name, label) in [("date", "Date"), ("kind", "Kind")] {
+            assert!(
+                out.contains(&format!(
+                    r#"<label for="ev-7-{name}" class="wp-visually-hidden">{label}</label>"#
+                )),
+                "out was {out}"
+            );
+        }
     }
 
     /// `n` events, newest first as the query returns them, all of kind "hn".

@@ -998,6 +998,15 @@ tr.wp-edit-row textarea {
   min-height: 4.5rem;
 }
 
+/* The add form's label, at the add form's size. */
+tr.wp-edit-row label {
+  font-size: var(--wp-text-sm);
+}
+
+tr.wp-edit-row label:not(.wp-visually-hidden) {
+  margin-bottom: var(--wp-space-1);
+}
+
 /* A date and a short kind are fixed-width values; left to fill the cell they
  * push the title column — the one worth the space — down to nothing. */
 tr.wp-edit-row [name="date"] {
@@ -1215,6 +1224,20 @@ tr.wp-edit-row [name="kind"] {
 
   table.wp-events > tbody > tr.wp-edit-row :is([name="date"], [name="kind"]) {
     width: 100%;
+  }
+
+  /* The header row that named these two fields has left the screen. */
+  table.wp-events > tbody > tr.wp-edit-row label.wp-visually-hidden {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0 0 var(--wp-space-1);
+    overflow: visible;
+    clip-path: none;
+  }
+
+  table.wp-events > tbody > tr.wp-filter-empty > td:nth-child(1) {
+    grid-area: event;
   }
 }
 
