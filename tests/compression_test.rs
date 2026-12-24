@@ -22,7 +22,7 @@ use watchpost::routes::router;
 use watchpost::state::AppState;
 
 /// The largest thing watchpost serves, and the reason this layer exists.
-const CHART_JS: &str = "/assets/chart-4.4.7.umd.js";
+const CHART_JS: &str = "/assets/chart-4.6.4.umd.js";
 
 fn app() -> Router {
     let base: Url = "http://127.0.0.1:1/".parse().unwrap();

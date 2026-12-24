@@ -1,33 +1,33 @@
 Vendored third-party assets — embedded into the binary via include_bytes!.
-Downloaded 2026-08-17. Filenames carry the version, so they are served with a
+Downloaded 2026-12-24. Filenames carry the version, so they are served with a
 one-year immutable cache header and never need a ?v= query.
 
-To re-verify: `cd assets/vendor && sha256sum *` and compare with the sha256
-lines below. To upgrade: download the new version, rename the file with the new
-version number, update this file and the constants in src/routes/assets.rs.
+CI checks every file here against the sha256 lines below, and fails on a file
+that is not listed. To run the hash check by hand, in assets/vendor:
+
+  awk '$1 == "file:" { f = $2 } $1 == "sha256:" { print $2 "  " f }' MANIFEST.txt | sha256sum -c
+
+To upgrade, follow "Vendored assets" in CONTRIBUTING.md.
 
 name:    Pico CSS
-version: 2.0.6
-file:    pico-2.0.6.min.css
-sha256:  dd5fd5591afd81ee21dcc117ad85c014dc3f1f19dc2d7b7d101ea0acc29274c2
-source:  https://cdn.jsdelivr.net/npm/@picocss/pico@2.0.6/css/pico.min.css
+version: 2.1.1
+file:    pico-2.1.1.min.css
+sha256:  fbc9a63fc9fc9f72d12fd7fc9806e11fa9f77ae4f9cad146b27003a1119ba3db
+source:  https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css
 license: MIT
 
 name:    htmx
-version: 2.0.4
-file:    htmx-2.0.4.min.js
-sha256:  e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447
-source:  https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js
-license: BSD-2-Clause / Zero-Clause BSD
+version: 2.0.11
+file:    htmx-2.0.11.min.js
+sha256:  d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717
+source:  https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js
+license: 0BSD (Zero-Clause BSD)
 
 name:    Chart.js
-version: 4.4.7
-file:    chart-4.4.7.umd.js
-sha256:  2812cb8825fdc57469eb2f7bb055e9429244e599920511ee477e828499b632cb
-source:  https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.js
+version: 4.6.4
+file:    chart-4.6.4.umd.js
+sha256:  00b420295b61f4b3828c7fa0cce0498028597240923b3576d34242ae5a752fb4
+source:  https://cdn.jsdelivr.net/npm/chart.js@4.6.4/dist/chart.umd.js
 license: MIT
-note:    chart.js 4.4.7 publishes no chart.umd.min.js — the npm package ships
-         chart.umd.js only, already minified. Requesting the .min.js path from
-         jsdelivr returns that same file with the upstream banner swapped for a
-         jsdelivr-generated one, so the canonical chart.umd.js is vendored
-         instead and the filename drops ".min".
+note:    chart.umd.js is already minified. The package also ships it as
+         chart.umd.min.js; the two differ only in the source map they name.

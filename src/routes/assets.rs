@@ -25,9 +25,9 @@ const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 
-pub const PICO_CSS: &str = "pico-2.0.6.min.css";
-pub const HTMX_JS: &str = "htmx-2.0.4.min.js";
-pub const CHART_JS: &str = "chart-4.4.7.umd.js";
+pub const PICO_CSS: &str = "pico-2.1.1.min.css";
+pub const HTMX_JS: &str = "htmx-2.0.11.min.js";
+pub const CHART_JS: &str = "chart-4.6.4.umd.js";
 pub const APP_CSS: &str = "app.css";
 pub const APP_JS: &str = "app.js";
 pub const HTMX_CONFIG_JS: &str = "htmx-config.js";
@@ -45,17 +45,17 @@ const FAVICON_BYTES: &[u8] = include_bytes!("../../assets/favicon.svg");
 const ASSETS: &[(&str, &[u8], &str)] = &[
     (
         PICO_CSS,
-        include_bytes!("../../assets/vendor/pico-2.0.6.min.css"),
+        include_bytes!("../../assets/vendor/pico-2.1.1.min.css"),
         CSS,
     ),
     (
         HTMX_JS,
-        include_bytes!("../../assets/vendor/htmx-2.0.4.min.js"),
+        include_bytes!("../../assets/vendor/htmx-2.0.11.min.js"),
         JS,
     ),
     (
         CHART_JS,
-        include_bytes!("../../assets/vendor/chart-4.4.7.umd.js"),
+        include_bytes!("../../assets/vendor/chart-4.6.4.umd.js"),
         JS,
     ),
     (APP_CSS, include_bytes!("../../assets/app.css"), CSS),
@@ -273,7 +273,7 @@ mod tests {
         let (htmx, _) = lookup(HTMX_JS).unwrap();
         assert!(str::from_utf8(htmx).unwrap().starts_with("var htmx="));
         let (chart, _) = lookup(CHART_JS).unwrap();
-        assert!(str::from_utf8(chart).unwrap().contains("Chart.js v4.4.7"));
+        assert!(str::from_utf8(chart).unwrap().contains("Chart.js v4.6.4"));
     }
 
     #[test]
