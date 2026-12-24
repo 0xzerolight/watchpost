@@ -1779,6 +1779,29 @@ mod tests {
         upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
         upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
         assert_eq!(count_rows(&c, "repo_stats"), 2);
+        // Rewritten, not added to: the row count alone cannot tell.
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(5), Some(3)));
+        assert_eq!(get_views(&c, 1, "2026-08-02"), (Some(8), Some(4)));
+    }
+
+    #[test]
+    fn a_lower_traffic_reading_the_same_day_keeps_the_higher_one() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        for count in [5, 3] {
+            let days = traffic_days(&[("2026-08-01", count, count)]);
+            upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
+        }
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(5), Some(5)));
+    }
+
+    #[test]
+    fn a_day_observed_with_no_traffic_reads_back_as_zero_not_as_unknown() {
+        let c = test_conn();
+        seed_repo(&c, 1);
+        let days = traffic_days(&[("2026-08-01", 0, 0)]);
+        upsert_traffic_days(&c, 1, TrafficKind::Views, &days).unwrap();
+        assert_eq!(get_views(&c, 1, "2026-08-01"), (Some(0), Some(0)));
     }
 
     #[test]
