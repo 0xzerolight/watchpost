@@ -851,9 +851,9 @@
    * when the pointer is in the lane between markers.
    *
    * Chart.js picks the hovered column only inside the plot. Outside it, it
-   * keeps whatever was active last, so a pointer sliding along the lane went on
-   * describing the column it left the plot from. Hidden datasets (a legend
-   * click hides one) are left out, as Chart.js leaves them out itself.
+   * keeps a column set by code, as this one is, so between markers it has to
+   * be cleared here. Hidden datasets (a legend click hides one) are left out,
+   * as Chart.js leaves them out itself.
    */
   function pointTooltipAt(chart, hits, e) {
     var idx = hits.length ? chart.$wp.bucketOf.get(hits[0].date) : undefined;

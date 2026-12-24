@@ -41,8 +41,16 @@ Node 22 or newer and nothing to install: `node --test tests/js/*.test.js`.
 ## Vendored assets
 
 Everything the browser loads is embedded in the binary with `include_bytes!` and there is no CDN.
-Adding or bumping a vendored file means updating `assets/vendor/MANIFEST.txt` with its version,
-sha256, source URL and license.
+To add or bump a vendored file:
+
+1. Read the library's changelog, then download the file from the kind of URL
+   `assets/vendor/MANIFEST.txt` records.
+2. Name it with its version, and delete the old file.
+3. Update its entry in the manifest: version, file, sha256, source URL and license. CI fails when a
+   hash does not match or a file is not listed.
+4. Update the constant and `include_bytes!` path in `src/routes/assets.rs`, the tests that name the
+   file, and the version in `ARCHITECTURE.md`.
+5. Compare every page before and after, in both themes, at desktop and phone width.
 
 ## Commits
 

@@ -2241,8 +2241,8 @@ main h2 {
 }
 
 /*
- * htmx request indicators. These are htmx's own injected rules, moved here
- * because the CSP's `style-src 'self'` blocks the inline <style> it would add;
+ * htmx request indicators. These replace the rules htmx injects, because the
+ * CSP's `style-src 'self'` blocks the inline <style> it would add;
  * htmx-config.js switches that injection off. Both selectors are needed: the
  * indicator can be inside the element that made the request, or be it.
  */

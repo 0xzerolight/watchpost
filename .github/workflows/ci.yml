@@ -118,6 +118,14 @@ jobs:
       - name: node --test
         run: node --test tests/js/*.test.js
 
+      # The second command fails on a file the manifest does not list.
+      - name: vendored assets match MANIFEST.txt
+        working-directory: assets/vendor
+        run: |
+          sums="$(awk '$1 == "file:" { f = $2 } $1 == "sha256:" { print $2 "  " f }' MANIFEST.txt)"
+          sha256sum --strict -c <<< "$sums"
+          diff <(awk '{ print $2 }' <<< "$sums" | sort) <(ls -A | grep -vx MANIFEST.txt | sort)
+
   audit:
     # security-relock.yml already audits daily.
     if: github.event_name != 'schedule'

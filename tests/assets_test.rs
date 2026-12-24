@@ -358,14 +358,14 @@ async fn the_htmx_config_asset_carries_every_setting() {
 #[tokio::test]
 async fn vendor_assets_are_served_with_their_types() {
     for (file, content_type, needle) in [
-        ("pico-2.0.6.min.css", "text/css; charset=utf-8", "Pico CSS"),
+        ("pico-2.1.1.min.css", "text/css; charset=utf-8", "Pico CSS"),
         (
-            "htmx-2.0.4.min.js",
+            "htmx-2.0.11.min.js",
             "text/javascript; charset=utf-8",
             "htmx",
         ),
         (
-            "chart-4.4.7.umd.js",
+            "chart-4.6.4.umd.js",
             "text/javascript; charset=utf-8",
             "Chart.js",
         ),
@@ -432,14 +432,14 @@ async fn an_asset_is_tagged_with_the_hash_in_its_url() {
 
 #[tokio::test]
 async fn a_matching_etag_is_answered_with_an_empty_304() {
-    let first = get("/assets/chart-4.4.7.umd.js").await;
+    let first = get("/assets/chart-4.6.4.umd.js").await;
     assert_eq!(first.status(), StatusCode::OK);
     let etag = header(&first, "etag");
     assert!(!body_string(first).await.is_empty());
 
     let resp = app()
         .oneshot(
-            Request::get("/assets/chart-4.4.7.umd.js")
+            Request::get("/assets/chart-4.6.4.umd.js")
                 .header("if-none-match", &etag)
                 .body(Body::empty())
                 .unwrap(),
@@ -546,14 +546,14 @@ async fn the_repositories_page_renders_the_base_layout() {
         .find(&config_tag)
         .unwrap_or_else(|| panic!("htmx config missing or deferred: {body}"));
     let htmx = body
-        .find("/assets/htmx-2.0.4.min.js")
+        .find("/assets/htmx-2.0.11.min.js")
         .unwrap_or_else(|| panic!("htmx missing: {body}"));
     assert!(htmx < config, "config must load after htmx: {body}");
 
     for href in [
-        "/assets/pico-2.0.6.min.css",
-        "/assets/htmx-2.0.4.min.js",
-        "/assets/chart-4.4.7.umd.js",
+        "/assets/pico-2.1.1.min.css",
+        "/assets/htmx-2.0.11.min.js",
+        "/assets/chart-4.6.4.umd.js",
     ] {
         assert!(body.contains(href), "missing {href} in {body}");
     }

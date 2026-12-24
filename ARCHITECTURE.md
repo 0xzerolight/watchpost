@@ -17,9 +17,9 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 | Storage | rusqlite, bundled SQLite, WAL |
 | GitHub client | reqwest 0.13, rustls |
 | Scheduler | tokio-cron-scheduler 0.15 |
-| CSS | Pico CSS 2.0.6 |
-| Fragments | htmx 2.0.4 |
-| Charts | Chart.js 4.4.7 |
+| CSS | Pico CSS 2.1.1 |
+| Fragments | htmx 2.0.11 |
+| Charts | Chart.js 4.6.4 |
 
 `assets/vendor/MANIFEST.txt` records each vendored file's version, sha256, source URL and license.
 
