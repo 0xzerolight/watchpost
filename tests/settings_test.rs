@@ -1392,7 +1392,12 @@ async fn every_save_button_names_what_it_saves() {
 
     let body = body_string(h.get("/settings").await).await;
 
-    for name in ["Save start page", "Save interval", "Save selection"] {
+    for name in [
+        "Save start page",
+        "Save charts",
+        "Save interval",
+        "Save selection",
+    ] {
         assert_eq!(
             body.matches(&format!(">{name}</button>")).count(),
             1,
@@ -1517,4 +1522,122 @@ async fn saving_the_start_page_without_csrf_is_rejected() {
 
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(stored_landing(&h).await, None);
+}
+
+// ---------------------------------------------------------------------------
+// POST /settings/charts
+// ---------------------------------------------------------------------------
+
+async fn stored_hidden_charts(h: &Harness) -> Option<String> {
+    h.state
+        .db
+        .call(|c| queries::get_setting(c, queries::HIDDEN_CHARTS_KEY))
+        .await
+        .unwrap()
+}
+
+/// The chart boxes in `body` that are ticked, by value.
+fn ticked_charts(body: &str) -> Vec<&'static str> {
+    ["forks", "watchers", "issues", "prs"]
+        .into_iter()
+        .filter(|slug| body.contains(&format!(r#"name="chart" value="{slug}" checked"#)))
+        .collect()
+}
+
+#[tokio::test]
+async fn every_optional_chart_is_ticked_until_one_is_switched_off() {
+    let h = harness().await;
+
+    let body = body_string(h.get("/settings").await).await;
+
+    assert_eq!(stored_hidden_charts(&h).await, None);
+    assert!(body.contains(r#"id="charts-panel""#), "{body}");
+    assert_eq!(body.matches(r#"name="chart""#).count(), 4, "{body}");
+    assert_eq!(ticked_charts(&body), ["forks", "watchers", "issues", "prs"]);
+}
+
+#[tokio::test]
+async fn unticked_charts_are_stored_and_shown_back() {
+    let h = harness().await;
+    let csrf = h.csrf_token().await;
+
+    let resp = h
+        .post_form("/settings/charts", "chart=forks&chart=prs", &csrf)
+        .await;
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        stored_hidden_charts(&h).await.as_deref(),
+        Some("watchers,issues")
+    );
+    let fragment = body_string(resp).await;
+    assert!(
+        fragment.starts_with(r#"<div id="charts-panel""#),
+        "{fragment}"
+    );
+    assert!(fragment.contains("wp-notice-success"), "{fragment}");
+    assert_eq!(ticked_charts(&fragment), ["forks", "prs"]);
+    // And the page agrees with the fragment.
+    let page = body_string(h.get("/settings").await).await;
+    assert_eq!(ticked_charts(&page), ["forks", "prs"]);
+}
+
+/// A form with no box ticked posts an empty body: every chart off. Ticking
+/// them all again brings every one back.
+#[tokio::test]
+async fn all_charts_can_be_switched_off_and_on_again() {
+    let h = harness().await;
+    let csrf = h.csrf_token().await;
+
+    let body = body_string(h.post_form("/settings/charts", "", &csrf).await).await;
+    assert_eq!(ticked_charts(&body), Vec::<&str>::new());
+
+    let all = "chart=forks&chart=watchers&chart=issues&chart=prs";
+    let body = body_string(h.post_form("/settings/charts", all, &csrf).await).await;
+    assert_eq!(ticked_charts(&body), ["forks", "watchers", "issues", "prs"]);
+}
+
+#[tokio::test]
+async fn a_chart_nobody_offers_is_refused_and_changes_nothing() {
+    let h = harness().await;
+    let csrf = h.csrf_token().await;
+    h.post_form(
+        "/settings/charts",
+        "chart=forks&chart=issues&chart=prs",
+        &csrf,
+    )
+    .await;
+
+    let resp = h
+        .post_form("/settings/charts", "chart=forks&chart=stars", &csrf)
+        .await;
+
+    // 200, because htmx would not swap a 400 in.
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(stored_hidden_charts(&h).await.as_deref(), Some("watchers"));
+    let body = body_string(resp).await;
+    assert!(body.contains("Nothing was saved"), "{body}");
+    assert!(!body.contains("stars"), "the value is not echoed: {body}");
+    assert_eq!(ticked_charts(&body), ["forks", "issues", "prs"]);
+}
+
+#[tokio::test]
+async fn saving_the_charts_without_csrf_is_rejected() {
+    let h = harness().await;
+
+    let resp = h
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/settings/charts")
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("chart=forks"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(stored_hidden_charts(&h).await, None);
 }
