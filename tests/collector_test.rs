@@ -1311,6 +1311,7 @@ async fn backfill_422_cap_marks_synced() {
                     ),
                 ),
         )
+        .expect(1)
         .mount(&server)
         .await;
     // GitHub's 40k-star pagination cap.
@@ -1318,6 +1319,7 @@ async fn backfill_422_cap_marks_synced() {
         .and(path(format!("/repos/{REPO_A}/stargazers")))
         .and(query_param("page", "2"))
         .respond_with(ResponseTemplate::new(422).set_body_string("pagination limit"))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -1333,9 +1335,9 @@ async fn backfill_422_cap_marks_synced() {
     );
     assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, Some(1));
 
-    // Second pass must not re-attempt it at all.
+    // Second pass must not re-attempt it at all: each page was asked for once.
     backfill_stars_with_budget(&state, 100).await.unwrap();
-    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 1);
+    server.verify().await;
 }
 
 /// The syncs are done by the time the backfill runs, so its failures are easy
