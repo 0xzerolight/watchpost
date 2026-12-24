@@ -413,7 +413,11 @@ async fn discover_error_shows_notice_not_500() {
     let token = h.csrf_token().await;
 
     let resp = h
-        .post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
+        .post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
@@ -473,7 +477,11 @@ async fn discover_with_a_closed_gate_does_not_call_github() {
     let token = h.csrf_token().await;
 
     let resp = h
-        .post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
+        .post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
@@ -515,8 +523,12 @@ async fn discover_keeps_unsaved_selections_without_saving_them() {
 
     // The form as the browser has it: A newly ticked, B newly unticked.
     let body = body_string(
-        h.post_form("/settings/discover", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
 
@@ -533,6 +545,48 @@ async fn discover_keeps_unsaved_selections_without_saving_them() {
     assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
 }
 
+/// A tracked repo can be hidden when the page renders (the token lost sight of
+/// it) and back by the time Refresh asks. The page never offered a box for it,
+/// so its absence from the form is not an untick.
+#[tokio::test]
+async fn a_tracked_repo_that_comes_back_during_a_refresh_stays_ticked() {
+    let h = harness().await;
+    h.seed(ID_A, REPO_A, true).await;
+    h.seed(ID_B, REPO_B, true).await;
+    h.state
+        .db
+        .call(|c| queries::mark_hidden(c, &[ID_B]))
+        .await
+        .unwrap();
+    mount_json(
+        &h.server,
+        "/user/repos".into(),
+        json!([repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)]),
+    )
+    .await;
+    let token = h.csrf_token().await;
+
+    let body = body_string(
+        h.post_form(
+            "/settings/discover",
+            &format!("known={ID_A}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
+    )
+    .await;
+
+    assert!(
+        body.contains(r#"name="tracked" value="2" checked"#),
+        "{body}"
+    );
+    // The next save has to know the row was shown this time.
+    assert!(
+        body.contains(r#"<input type="hidden" name="known" value="2">"#),
+        "{body}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // POST /settings/repos
 // ---------------------------------------------------------------------------
@@ -546,7 +600,11 @@ async fn save_toggles_tracked() {
 
     // Only B is checked: A must be untracked and B tracked.
     let resp = h
-        .post_form("/settings/repos", &format!("tracked={ID_B}"), &token)
+        .post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_B}"),
+            &token,
+        )
         .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_string(resp).await;
@@ -569,9 +627,34 @@ async fn save_with_no_boxes_checked_untracks_everything() {
     h.seed(ID_B, REPO_B, true).await;
     let token = h.csrf_token().await;
 
-    let resp = h.post_form("/settings/repos", "", &token).await;
+    let resp = h
+        .post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}"),
+            &token,
+        )
+        .await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(h.tracked_ids().await.is_empty());
+}
+
+/// A page rendered before a background cycle un-hid a repo posts a form that
+/// never mentions it. That silently stopped collecting it.
+#[tokio::test]
+async fn save_leaves_a_repo_the_page_did_not_show_alone() {
+    let h = harness().await;
+    h.seed(ID_A, REPO_A, true).await;
+    h.seed(ID_B, REPO_B, true).await;
+    let token = h.csrf_token().await;
+
+    let body = body_string(
+        h.post_form("/settings/repos", &format!("known={ID_A}"), &token)
+            .await,
+    )
+    .await;
+
+    assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
+    assert!(body.contains("Saved — tracking 1 repository."), "{body}");
 }
 
 /// A bare "Saved" said nothing about what was saved, or that a newly tracked
@@ -584,8 +667,12 @@ async fn saving_says_what_is_tracked_and_when_new_ones_fill_in() {
     let token = h.csrf_token().await;
 
     let body = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
     assert!(body.contains("Saved — tracking 1 repository."), "{body}");
@@ -606,8 +693,12 @@ async fn saving_says_what_is_tracked_and_when_new_ones_fill_in() {
     );
 
     let again = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_A}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_A}"),
+            &token,
+        )
+        .await,
     )
     .await;
     assert!(again.contains("Saved — no changes."), "{again}");
@@ -622,8 +713,12 @@ async fn an_unticked_repo_moves_into_the_not_tracked_group_on_save() {
     let token = h.csrf_token().await;
 
     let body = body_string(
-        h.post_form("/settings/repos", &format!("tracked={ID_B}"), &token)
-            .await,
+        h.post_form(
+            "/settings/repos",
+            &format!("known={ID_A}&known={ID_B}&tracked={ID_B}"),
+            &token,
+        )
+        .await,
     )
     .await;
 

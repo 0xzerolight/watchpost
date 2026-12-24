@@ -274,8 +274,8 @@ fn schedule_form(view: &ScheduleView) -> Html {
 
 /// The repo picker. Checkboxes are named `tracked` and carry the repo id, so
 /// a save posts `tracked=<id>&tracked=<id>…` — the unchecked ones are simply
-/// absent, which is why the handler diffs against the db rather than trusting
-/// the form to describe every repo.
+/// absent. A hidden `known=<id>` beside each box says the row was on the page,
+/// which is how the handler tells a cleared box from a repo it never offered.
 ///
 /// Refresh posts the same form as Save (`hx-include`), because it re-renders
 /// the picker and would otherwise throw away boxes the user has ticked but not
@@ -390,6 +390,7 @@ fn picker_table(label: &str, rows: &[&RepoRow], tracked: bool, tz: Tz) -> Html {
                             input type="checkbox" id=(format!("track-{}", repo.id))
                                 name="tracked" value=(repo.id)
                                 checked[repo.tracked];
+                            input type="hidden" name="known" value=(repo.id);
                         }
                         td {
                             label for=(format!("track-{}", repo.id)) { (repo.name) }

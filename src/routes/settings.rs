@@ -114,7 +114,7 @@ pub async fn settings_discover(
     State(state): State<Arc<AppState>>,
     body: String,
 ) -> Result<Html, AppError> {
-    let checked = checked_ids(&body);
+    let posted = PostedPicker::parse(&body);
     let tz = state.cfg.timezone;
 
     // A closed gate means the request would fail anyway, so don't spend it.
@@ -126,7 +126,7 @@ pub async fn settings_discover(
             "GitHub rate limit reached, so watchpost is not contacting GitHub. It resets "
             (future_timestamp(Some(until), tz)) "."
         };
-        return Ok(picker_as_submitted(repos, &checked, Notice::Info, text, tz));
+        return Ok(picker_as_submitted(repos, &posted, Notice::Info, text, tz));
     }
 
     // Nothing to discover with yet. The picker still renders, so the notice
@@ -135,7 +135,7 @@ pub async fn settings_discover(
         let repos = state.db.call(|c| queries::known_repos(c)).await?;
         return Ok(picker_as_submitted(
             repos,
-            &checked,
+            &posted,
             Notice::Info,
             html! { "No GitHub token yet — add one below." },
             tz,
@@ -148,9 +148,11 @@ pub async fn settings_discover(
             state
                 .db
                 .call(move |c| {
+                    let tx = c.transaction()?;
                     for repo in &discovered {
-                        queries::upsert_repo(c, repo)?;
+                        queries::upsert_repo(&tx, repo)?;
                     }
+                    tx.commit()?;
                     Ok(())
                 })
                 .await?;
@@ -178,40 +180,69 @@ pub async fn settings_discover(
         }
     };
     let repos = state.db.call(|c| queries::known_repos(c)).await?;
-    Ok(picker_as_submitted(repos, &checked, kind, text, tz))
+    Ok(picker_as_submitted(repos, &posted, kind, text, tz))
 }
 
 /// Render the picker with `tracked` taken from the submitted form rather than
-/// from the db. The posted set is authoritative because the browser only ever
-/// reaches this handler from the picker itself, so a repo absent from it is a
-/// box the user cleared — not a box nobody has seen.
+/// from the db, for the repos that form showed. One it did not show — hidden
+/// when the page was rendered, back in this listing — keeps its db value: no
+/// box was cleared, because there was no box.
 fn picker_as_submitted(
     mut repos: Vec<RepoRow>,
-    checked: &HashSet<i64>,
+    posted: &PostedPicker,
     kind: Notice,
     text: Html,
     tz: Tz,
 ) -> Html {
     for repo in &mut repos {
-        repo.tracked = checked.contains(&repo.id);
+        repo.tracked = posted.tracked(repo);
     }
     repos_picker(&repos, Some((kind, text)), tz)
 }
 
-/// The repo ids a picker form posted. Checkboxes repeat one key
-/// (`tracked=1&tracked=2`), which `serde_urlencoded` cannot collect into a
-/// sequence — hence parsing the body by hand.
-fn checked_ids(body: &str) -> HashSet<i64> {
-    url::form_urlencoded::parse(body.as_bytes())
-        .filter(|(key, _)| key == "tracked")
-        .filter_map(|(_, value)| value.parse().ok())
-        .collect()
+/// What a picker form posted: the repos it showed (`known`, one hidden field
+/// per row) and the ones ticked (`tracked`).
+///
+/// An unticked box sends nothing, so the ticks alone cannot tell a cleared box
+/// from a repo the page never offered, and reading both as "untrack" silently
+/// stopped collecting a repo that came back while the page was open.
+struct PostedPicker {
+    known: HashSet<i64>,
+    ticked: HashSet<i64>,
+}
+
+impl PostedPicker {
+    /// The fields repeat one key (`tracked=1&tracked=2`), which
+    /// `serde_urlencoded` cannot collect into a sequence — hence parsing the
+    /// body by hand.
+    fn parse(body: &str) -> Self {
+        let ids = |name: &str| {
+            url::form_urlencoded::parse(body.as_bytes())
+                .filter(|(key, _)| key == name)
+                .filter_map(|(_, value)| value.parse().ok())
+                .collect()
+        };
+        Self {
+            known: ids("known"),
+            ticked: ids("tracked"),
+        }
+    }
+
+    /// Whether `repo` is tracked as far as this form knows.
+    fn tracked(&self, repo: &RepoRow) -> bool {
+        if self.known.contains(&repo.id) {
+            self.ticked.contains(&repo.id)
+        } else {
+            repo.tracked
+        }
+    }
 }
 
 /// POST /settings/repos — apply the checkbox state.
 ///
-/// Unchecked boxes send nothing at all, so "absent" means untrack — hence the
-/// diff against the db rather than against the form. The notice's counts come
+/// Unchecked boxes send nothing at all, so "shown but not ticked" means untrack
+/// — hence the diff against the db rather than against the form. A repo the form
+/// did not show is left as it is. The notice's counts come
 /// out of the same closure that applies the change, so it describes the write
 /// that happened rather than a second read; the next tick is scheduler state,
 /// not a row, so reading it adds no database call.
@@ -219,17 +250,18 @@ pub async fn settings_save(
     State(state): State<Arc<AppState>>,
     body: String,
 ) -> Result<Html, AppError> {
-    let checked = checked_ids(&body);
+    let posted = PostedPicker::parse(&body);
 
     let (repos, changed, added) = state
         .db
         .call(move |c| {
-            let mut known = queries::known_repos(c)?;
+            let tx = c.transaction()?;
+            let mut known = queries::known_repos(&tx)?;
             let (mut changed, mut added) = (0usize, 0usize);
             for repo in &mut known {
-                let tracked = checked.contains(&repo.id);
+                let tracked = posted.tracked(repo);
                 if tracked != repo.tracked {
-                    queries::set_tracked(c, repo.id, tracked)?;
+                    queries::set_tracked(&tx, repo.id, tracked)?;
                     repo.tracked = tracked;
                     changed += 1;
                     if tracked {
@@ -237,6 +269,7 @@ pub async fn settings_save(
                     }
                 }
             }
+            tx.commit()?;
             Ok((known, changed, added))
         })
         .await?;
