@@ -75,6 +75,11 @@ docker compose exec -u "$(id -u)" watchpost watchpost --backup data/snapshot.db
 is shared with the host. An existing file is never overwritten, and a failure exits non-zero. Move
 the copy to another disk: one that sits beside the database is lost with it.
 
+A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
+watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a
+copy you take yourself as a credential. Setting `WATCHPOST_GITHUB_TOKEN` instead keeps the token out
+of the database.
+
 ### Restoring
 
 Any of these files restores the same way, and replaces everything collected since it was taken:
@@ -89,11 +94,6 @@ docker compose up -d
 Do not skip the `rm`: sidecars left from the newer database can corrupt the restored one. A copy
 from an older version is upgraded at startup, after a backup of its own. One from a newer version is
 refused, so update watchpost first.
-
-A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
-watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a
-copy you take yourself as a credential. Setting `WATCHPOST_GITHUB_TOKEN` instead keeps the token out
-of the database.
 
 ## Reporting a vulnerability
 
