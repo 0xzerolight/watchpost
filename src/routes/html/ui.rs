@@ -320,6 +320,31 @@ pub fn plural(n: i64, one: &'static str, many: &'static str) -> &'static str {
     if n == 1 { one } else { many }
 }
 
+/// A count with its thousands grouped: "1,234,567".
+///
+/// The separator is the chart tooltip's (`locale: "en"` in app.js), so one
+/// figure reads the same on its tile and under the pointer. For text a person
+/// reads only: attributes, JSON and CSV keep the bare digits. A negative
+/// carries the U+2212 [`signed`] explains.
+pub fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::from(if n < 0 { "\u{2212}" } else { "" });
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A [`grouped`] figure, or an em dash for one that was never observed. The
+/// dash is the point: a page must not claim a repo has no stars when watchpost
+/// simply has not looked yet.
+pub fn figure(value: Option<i64>) -> Html {
+    html! { @match value { Some(n) => (grouped(n)), None => "—" } }
+}
+
 /// A change with its sign spelled out: "+6", "−2" or "±0".
 ///
 /// The sign carries direction ahead of any colour, so it survives a
@@ -332,8 +357,8 @@ pub fn plural(n: i64, one: &'static str, many: &'static str) -> &'static str {
 /// drift back to a hyphen.
 pub fn signed(n: i64) -> String {
     match n.cmp(&0) {
-        std::cmp::Ordering::Greater => format!("+{n}"),
-        std::cmp::Ordering::Less => format!("\u{2212}{}", n.unsigned_abs()),
+        std::cmp::Ordering::Greater => format!("+{}", grouped(n)),
+        std::cmp::Ordering::Less => grouped(n),
         std::cmp::Ordering::Equal => "\u{00b1}0".to_owned(),
     }
 }
@@ -828,16 +853,29 @@ mod tests {
     }
 
     #[test]
+    fn grouped_separates_thousands() {
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1,000");
+        assert_eq!(grouped(-1_234_567), "\u{2212}1,234,567");
+    }
+
+    #[test]
+    fn a_figure_never_observed_is_a_dash_not_a_zero() {
+        assert_eq!(figure(None).into_string(), "—");
+        assert_eq!(figure(Some(0)).into_string(), "0");
+        assert_eq!(figure(Some(12_345)).into_string(), "12,345");
+    }
+
+    #[test]
     fn signed_spells_out_the_direction_with_a_true_minus() {
         assert_eq!(signed(6), "+6");
+        assert_eq!(signed(1_234), "+1,234");
         // U+2212 MINUS SIGN, not a hyphen.
         assert_eq!(signed(-2), "\u{2212}2");
         // An observed "nothing moved", never a bare 0 that reads as a level.
         assert_eq!(signed(0), "\u{00b1}0");
-        assert_eq!(
-            signed(i64::MIN),
-            format!("\u{2212}{}", i64::MIN.unsigned_abs())
-        );
+        assert_eq!(signed(i64::MIN), "\u{2212}9,223,372,036,854,775,808");
     }
 
     /// A notice that arrives in a swap carries no role of its own: the page's

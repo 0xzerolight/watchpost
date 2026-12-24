@@ -11,8 +11,8 @@ use chrono_tz::Tz;
 use maud::{Html, html};
 
 use crate::routes::html::{
-    Notice, Placement, empty_state, error_glyph, future_timestamp, json_script_class, notice,
-    page_header, plural, signed, slash_breaks, timestamp,
+    Notice, Placement, empty_state, error_glyph, figure, future_timestamp, json_script_class,
+    notice, page_header, plural, signed, slash_breaks, timestamp,
 };
 use crate::series::growth;
 use crate::types::RepoOverview;
@@ -185,7 +185,7 @@ fn stat(label: &str, value: Option<i64>) -> Html {
     html! {
         li {
             span class="wp-muted wp-small" { (label) }
-            strong { @match value { Some(n) => (n), None => "—" } }
+            strong { (figure(value)) }
         }
     }
 }
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn card_title_is_a_heading_not_a_bold_paragraph() {
         // A grid of cards is a list of sections; each needs a heading for the
-        // document outline. No `.wp-grow`: that utility's `flex: 1 1 auto`
+        // document outline. No class that sets `flex: 1 1 auto`: it
         // would win over the title's zero basis and push the glyph onto a
         // line of its own under a long name.
         let repo = RepoOverview {
