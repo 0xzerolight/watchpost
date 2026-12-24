@@ -1267,8 +1267,8 @@
    * The repo charts, as data.
    *
    * Each `source` is a field of `ChartSeries` and each `canvasId` one of its
-   * `cards()` or `more_cards()` (src/routes/html/repo.rs). Rename either side alone and the
-   * chart comes up empty with no error.
+   * `cards()` or `more_cards()` (src/routes/html/repo/payload.rs). Rename
+   * either side alone and the chart comes up empty with no error.
    *
    * These are descriptors and nothing here is ever written to. Chart.js owns
    * the objects it is handed — it stores the dataset object itself and
