@@ -3107,4 +3107,26 @@
     showToast: showToast,
     hideToast: hideToast,
   };
+
+  // For tests/js only: a browser has no `module`.
+  if (typeof module !== "undefined") {
+    module.exports = {
+      agg: agg,
+      bucketCoverage: bucketCoverage,
+      bucketize: bucketize,
+      calendarSpan: calendarSpan,
+      compactTick: compactTick,
+      computeView: computeView,
+      countObserved: countObserved,
+      fmtUtc: fmtUtc,
+      getBucketKind: getBucketKind,
+      isoMonday: isoMonday,
+      kindSlot: kindSlot,
+      normalisePeriod: normalisePeriod,
+      parseUtc: parseUtc,
+      shortTick: shortTick,
+      strandedPointRadius: strandedPointRadius,
+      tail: tail,
+    };
+  }
 })();

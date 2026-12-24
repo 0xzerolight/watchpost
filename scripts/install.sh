@@ -9,10 +9,12 @@
 # code runs as you. To reduce that trust:
 #   1. Read this script before piping it to a shell, or download and run it.
 #   2. Pin a release tag instead of "main":
-#        curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/v1.0.0/scripts/install.sh \
-#          | WATCHPOST_REF=v1.0.0 bash
-#      WATCHPOST_REF pins the compose file this script downloads. It does not
-#      pin the image: the compose file at every tag names the "latest" one.
+#        curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/vX.Y.Z/scripts/install.sh \
+#          | WATCHPOST_REF=vX.Y.Z bash
+#      A release tag in WATCHPOST_REF pins the compose file this script
+#      downloads and the image, which is saved as WATCHPOST_VERSION in .env.
+#      The compose files up to v1.5.0 always run the "latest" image. A commit
+#      SHA has no image of its own: set WATCHPOST_VERSION=X.Y.Z next to it.
 #
 # No token prompt: watchpost asks for one in the browser, so a personal access
 # token never has to pass through a terminal, a shell history or a file — and
@@ -24,8 +26,14 @@ set -euo pipefail
 main() {
     REPO="0xzerolight/watchpost"
     # The commit SHA or release tag to fetch the compose file from. Defaults to
-    # "main" (mutable), and does not pin the image — see the supply-chain note above.
+    # "main" (mutable) — see the supply-chain note above.
     BRANCH="${WATCHPOST_REF:-main}"
+    # The image tag to run: the one asked for, or the release WATCHPOST_REF names.
+    # Published image tags have no "v". Empty leaves .env as it is.
+    VERSION="${WATCHPOST_VERSION:-}"
+    if [ -z "$VERSION" ] && [[ "$BRANCH" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+        VERSION="${BASH_REMATCH[1]}"
+    fi
     INSTALL_DIR="${WATCHPOST_DIR:-$HOME/watchpost}"
     # The port on *this machine*. Deliberately not WATCHPOST_PORT: that is the port
     # the binary binds inside the container, which the compose mapping and the
@@ -126,6 +134,21 @@ main() {
     # Written even when it is the default, so a later `docker compose up -d` in
     # this directory publishes the same port rather than quietly reverting to 8080.
     upsert_env "WATCHPOST_HOST_PORT" "$PORT" "$ENV_FILE"
+    # The compose files up to v1.5.0 name the "latest" image outright. A pin
+    # saved next to one would do nothing now and move the image on a later run.
+    if grep -q 'WATCHPOST_VERSION' "$COMPOSE_FILE"; then
+        if [ -n "$VERSION" ]; then
+            upsert_env "WATCHPOST_VERSION" "$VERSION" "$ENV_FILE"
+        fi
+        # Read back rather than taken from $VERSION: a pin from an earlier run
+        # holds until it is removed, so say that it is there.
+        PINNED="$(sed -n "s/^WATCHPOST_VERSION=[\"']\{0,1\}\([0-9A-Za-z_.-]\{1,\}\).*/\1/p" "$ENV_FILE" | tail -n 1)"
+        if [ -n "$PINNED" ] && [ "$PINNED" != "latest" ]; then
+            info "The image is pinned to ${PINNED}. To follow the latest one, remove WATCHPOST_VERSION from ${ENV_FILE}"
+        fi
+    elif [ -n "$VERSION" ]; then
+        warn "The compose file at ${BRANCH} cannot pin the image: this runs the latest one, not ${VERSION}."
+    fi
     chmod 600 "$ENV_FILE"
 
     if [ "$HOST_UID" != "1000" ] || [ "$HOST_GID" != "1000" ]; then
@@ -145,7 +168,7 @@ main() {
         echo "  Most likely it is not publicly accessible, or ghcr.io is unreachable."
         echo "  - Check your network and that https://ghcr.io responds."
         echo "  - Maintainers: confirm the GHCR package visibility is set to Public."
-        echo "  - WATCHPOST_REF does not help here: it pins the compose file, not the image."
+        echo "  - If WATCHPOST_VERSION is set in ${ENV_FILE}, it must be a published release, without the \"v\"."
         exit 1
     fi
 
