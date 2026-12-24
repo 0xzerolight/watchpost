@@ -1414,6 +1414,9 @@
         // positions, so a tweening axis would leave every dashed line standing
         // beside the column it belongs to until the animation settled.
         animation: false,
+        // The tooltip's figures group as the page's do (`grouped` in ui.rs),
+        // whatever language the browser is set to.
+        locale: "en",
         // Hovering anywhere in a column reports every series in it, which is
         // what a reader comparing count against uniques wants.
         interaction: { mode: "index", intersect: false },

@@ -11,8 +11,8 @@ use chrono_tz::Tz;
 use maud::{Html, html};
 
 use crate::routes::html::{
-    Notice, Placement, empty_state, error_glyph, future_timestamp, json_script_class, notice,
-    page_header, plural, signed, slash_breaks, timestamp,
+    Notice, Placement, empty_state, error_glyph, figure, future_timestamp, json_script_class,
+    notice, page_header, plural, signed, slash_breaks, timestamp,
 };
 use crate::series::growth;
 use crate::types::RepoOverview;
@@ -185,7 +185,7 @@ fn stat(label: &str, value: Option<i64>) -> Html {
     html! {
         li {
             span class="wp-muted wp-small" { (label) }
-            strong { @match value { Some(n) => (n), None => "—" } }
+            strong { (figure(value)) }
         }
     }
 }
