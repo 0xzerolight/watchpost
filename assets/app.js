@@ -1218,10 +1218,11 @@
    *
    *   - `zeroBased` follows what the series measures. Stars and total
    *     downloads are running totals, and their axis reads better tight around
-   *     the curve than anchored at a zero the data never visits; forks and
-   *     watchers move the same way. Views and clones are counts per bucket,
-   *     where a floating zero would exaggerate every wobble, and open issues
-   *     and PRs are backlogs that do go back to zero, so both start there.
+   *     the curve than anchored at a zero the data never visits, and forks
+   *     move the same way. Views and clones are counts per bucket, where a
+   *     floating zero would exaggerate every wobble. Watchers, open issues
+   *     and open PRs are small levels that fall as well as rise: off a tight
+   *     axis, four watchers becoming three drew as a drop to the floor.
    *   - `mode` is the roll-up `agg` applies once a bucket is wider than a day,
    *     and it is a property of the series rather than of the chart: a
    *     carried-forward total takes its last observation, a count sums, and
@@ -1359,7 +1360,7 @@
     {
       canvasId: "chart_watchers",
       type: "line",
-      zeroBased: false,
+      zeroBased: true,
       datasets: [
         {
           source: "watchers",
