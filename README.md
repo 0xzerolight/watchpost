@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/
 irm https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/install.ps1 | iex
 ```
 
-This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag in the URL and in `WATCHPOST_REF` if you would rather not track `main`. That pins the script and the compose file; the image is always `latest`.
+This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag in the URL and in `WATCHPOST_REF` if you would rather not track `main`. That pins the script, the compose file and the image (releases up to v1.5.0 always run the `latest` image).
 
 ### 3. Paste a GitHub token
 
@@ -111,6 +111,8 @@ docker compose pull
 docker compose up -d
 ```
 
+An install pinned to a release stays on it: change or remove `WATCHPOST_VERSION` in `.env` first.
+
 The database is backed up before any schema migration the new image performs, and the newest three backups are kept.
 
 </details>
@@ -142,7 +144,7 @@ All settings are environment variables, read from `.env` by compose; run `docker
 | `WATCHPOST_GITHUB_API_BASE` | `https://api.github.com` | Override for GitHub Enterprise. Must be `http`/`https`; a missing trailing slash is added |
 | `WATCHPOST_TZ` | `UTC` | IANA zone name (e.g. `Europe/Madrid`) the UI displays times in. An unknown name is a startup error, not a silent fall back to UTC |
 
-Two more are read by compose rather than by the binary: `WATCHPOST_HOST_PORT` (the published host port) and `PUID`/`PGID` (the host uid/gid the container drops to, default 1000).
+Three more are read by compose rather than by the binary: `WATCHPOST_VERSION` (the image tag without the `v`, default `latest`; written by the installer when `WATCHPOST_REF` is a release), `WATCHPOST_HOST_PORT` (the published host port) and `PUID`/`PGID` (the host uid/gid the container drops to, default 1000).
 
 </details>
 
