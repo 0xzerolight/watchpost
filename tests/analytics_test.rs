@@ -831,3 +831,15 @@ async fn a_healthy_portfolio_shows_no_failure_line() {
     assert!(!body.contains("failed its last sync"), "{body}");
     assert!(!body.contains("Last sync failed"), "{body}");
 }
+
+/// Junk in `days` already falls back, but a repeated key fails the extractor
+/// itself, whose own answer is a text/plain 400.
+#[tokio::test]
+async fn a_repeated_days_key_falls_back_to_the_default() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A, true).await;
+    h.seed_stars(ID_A, days_ago(0), 3).await;
+
+    let body = h.body("/analytics?days=7&days=30").await;
+    assert_eq!(island(&body, "chart-data")["days"], json!(-1));
+}

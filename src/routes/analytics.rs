@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use maud::Html;
 use rusqlite::Connection;
@@ -24,7 +25,7 @@ use crate::series::{add_into, growth, per_period, per_period_vs_previous, sum_ob
 use crate::state::AppState;
 use crate::types::{Metric, RepoChange};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct AnalyticsParams {
     /// Kept as a string for the reason the repo page's is: an unparseable value
     /// falls back to the default instead of failing the extractor with a 400.
@@ -35,12 +36,14 @@ pub struct AnalyticsParams {
 ///
 /// `days` ∈ {7, 30, 90, 365, -1}, default `-1` ("all"), and it selects the
 /// client's initial zoom only — the payload always spans the portfolio's whole
-/// star history, floored at [`ALL_MIN_DAYS`].
+/// star history, floored at [`ALL_MIN_DAYS`]. A repeated `days` falls back to
+/// the default too, as on the repo page.
 pub async fn analytics_page(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<AnalyticsParams>,
+    params: Result<Query<AnalyticsParams>, QueryRejection>,
     csrf: CsrfToken,
 ) -> Result<Html, AppError> {
+    let Query(params) = params.unwrap_or_default();
     let selected = parse_days(params.days.as_deref());
     let page = state.db.call(move |c| load(c, selected)).await?;
 

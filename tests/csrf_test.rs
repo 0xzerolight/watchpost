@@ -9,6 +9,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::Html;
 use axum::routing::{get, post};
 use tower::ServiceExt;
 
@@ -21,7 +22,8 @@ const OTHER_TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcb
 
 fn app() -> Router {
     Router::new()
-        .route("/", get(async |CsrfToken(token): CsrfToken| token))
+        .route("/", get(async |CsrfToken(token): CsrfToken| Html(token)))
+        .route("/plain", get(async || "ok"))
         .route("/act", post(async || "ok"))
         .layer(axum::middleware::from_fn(csrf_middleware))
 }
@@ -70,6 +72,20 @@ async fn get_sets_cookie() {
     assert_eq!(token_from_set_cookie(&cookie).len(), 64);
 }
 
+/// Only a page embeds the token, so only a page sets the cookie. An asset or
+/// the healthcheck that carried one could be stored by a shared cache and hand
+/// one token to every visitor.
+#[tokio::test]
+async fn a_response_that_is_not_html_sets_no_cookie() {
+    let resp = app()
+        .oneshot(Request::get("/plain").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get("set-cookie").is_none());
+}
+
 /// GET `/` with the given `x-forwarded-proto`, returning the `set-cookie`.
 async fn minted_cookie(forwarded_proto: Option<&str>) -> String {
     let mut req = Request::get("/");
@@ -93,13 +109,64 @@ async fn secure_flag_tracks_forwarded_proto() {
     // Plain HTTP — a Secure cookie would simply never come back.
     for proto in [None, Some("http"), Some("http, https")] {
         let cookie = minted_cookie(proto).await;
+        assert!(cookie.starts_with("wp_csrf="), "{proto:?} gave {cookie}");
         assert!(!cookie.contains("Secure"), "{proto:?} gave {cookie}");
     }
     // Only the first hop's scheme counts, and it is matched case-insensitively.
     for proto in [Some("https"), Some("HTTPS"), Some("https, http")] {
         let cookie = minted_cookie(proto).await;
+        // The browser refuses a `__Secure-` name without the attribute.
+        assert!(
+            cookie.starts_with("__Secure-wp_csrf="),
+            "{proto:?} gave {cookie}"
+        );
         assert!(cookie.contains("; Secure"), "{proto:?} gave {cookie}");
     }
+}
+
+/// POST `/act` with the given scheme and `cookie` header, echoing [`TOKEN`].
+async fn post_over(proto: &str, cookie: &str) -> StatusCode {
+    app()
+        .oneshot(
+            Request::post("/act")
+                .header("x-forwarded-proto", proto)
+                .header("cookie", cookie)
+                .header("x-csrf-token", TOKEN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+/// One hostname reached both ways. The browser will not let a plain-HTTP
+/// response overwrite a `Secure` cookie, so with one shared name a single HTTPS
+/// visit left plain HTTP without a cookie it could ever set.
+#[tokio::test]
+async fn https_and_plain_http_keep_separate_cookies() {
+    assert_eq!(
+        post_over("https", &format!("__Secure-wp_csrf={TOKEN}")).await,
+        StatusCode::OK
+    );
+    // Over HTTPS the browser sends both cookies, and only the secure one counts.
+    assert_eq!(
+        post_over(
+            "https",
+            &format!("wp_csrf={OTHER_TOKEN}; __Secure-wp_csrf={TOKEN}")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_over("http", &format!("wp_csrf={TOKEN}")).await,
+        StatusCode::OK
+    );
+    // A cookie planted over plain HTTP does not authorise an HTTPS request.
+    assert_eq!(
+        post_over("https", &format!("wp_csrf={TOKEN}")).await,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]
