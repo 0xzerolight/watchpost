@@ -81,7 +81,9 @@ fn assert_common_headers(resp: &axum::response::Response, what: &str) {
         "same-origin",
         "{what}"
     );
-    assert_eq!(header(resp, "vary"), "accept-encoding", "{what}");
+    // `/repos/{id}` and `/settings` answer an htmx swap with a fragment at the
+    // page's own URL, so a cache has to key on the target too.
+    assert_eq!(header(resp, "vary"), "accept-encoding, hx-target", "{what}");
     assert!(
         !header(resp, "content-security-policy").is_empty(),
         "{what}"

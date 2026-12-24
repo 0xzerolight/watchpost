@@ -22,12 +22,13 @@
 //! [`reject_update`]) so the correction is resubmitted as a PUT rather than
 //! landing in the add form and creating a duplicate.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use axum::extract::{Form, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use chrono_tz::Tz;
 use maud::Html;
 use rusqlite::Connection;
@@ -313,6 +314,15 @@ fn reject_update(repo_id: i64, event_id: i64, draft: &EventDraft) -> Response {
         .into_response()
 }
 
+/// The years an event may fall in.
+///
+/// Four digits is what the column's text order depends on: chrono also parses
+/// `+20260-01-01` and `-0001-01-01`, and both sort before every real date. The
+/// lower bound catches a two-digit year, which a date picker sends as `0026`
+/// while it is being typed. A bound near GitHub's founding was rejected, since
+/// a project's own history may be older than its repository.
+const EVENT_YEARS: RangeInclusive<i32> = 1970..=9999;
+
 /// Turn a submission into a row to write, or into the draft that re-renders the
 /// form with everything wrong with it.
 ///
@@ -340,8 +350,18 @@ fn validate(repo_id: i64, form: EventForm) -> Result<NewEvent, Box<EventDraft>> 
         // shows the reader's own date format, not this one: name the missing
         // value rather than a format they never saw.
         errors.date = Some("Pick a date.".to_owned());
-    } else if parsed_date.is_none() {
-        errors.date = Some("Use a date in YYYY-MM-DD form.".to_owned());
+    } else {
+        match parsed_date {
+            None => errors.date = Some("Use a date in YYYY-MM-DD form.".to_owned()),
+            Some(parsed) if !EVENT_YEARS.contains(&parsed.year()) => {
+                errors.date = Some(format!(
+                    "Use a year from {} to {}.",
+                    EVENT_YEARS.start(),
+                    EVENT_YEARS.end()
+                ));
+            }
+            Some(_) => {}
+        }
     }
 
     if title.is_empty() {
@@ -496,6 +516,23 @@ mod tests {
             bad.errors.date.as_deref(),
             Some("Use a date in YYYY-MM-DD form.")
         );
+    }
+
+    #[test]
+    fn a_year_outside_1970_to_9999_is_refused_by_name() {
+        for bad in ["0026-08-01", "1969-12-31", "-0001-01-01", "+20260-01-01"] {
+            let Err(draft) = validate(1, form(bad, "x", "", "")) else {
+                panic!("{bad:?} was accepted");
+            };
+            assert_eq!(
+                draft.errors.date.as_deref(),
+                Some("Use a year from 1970 to 9999."),
+                "{bad:?}"
+            );
+        }
+        for ok in ["1970-01-01", "9999-12-31"] {
+            assert_eq!(validate(1, form(ok, "x", "", "")).unwrap().date, ok);
+        }
     }
 
     /// "Under 40" was wrong: exactly forty is accepted.

@@ -14,7 +14,7 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 | --- | --- |
 | HTTP | axum 0.8 |
 | Templates | maud 0.28 |
-| Storage | rusqlite 0.40, bundled SQLite, WAL |
+| Storage | rusqlite, bundled SQLite, WAL |
 | GitHub client | reqwest 0.13, rustls |
 | Scheduler | tokio-cron-scheduler 0.15 |
 | CSS | Pico CSS 2.0.6 |

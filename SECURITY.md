@@ -5,8 +5,8 @@
 **There is no authentication.** No login, no users, no API key: anyone who can reach the port gets
 the whole app — every metric, plus write access to events, to the tracked-repo list and to the
 sync button. Syncing spends the token's GitHub rate budget, so an open instance is also a way for
-a stranger to exhaust it. The token itself is never rendered (`--doctor` prints its last 4
-characters and length, nothing else), but everything it can read is on the page.
+a stranger to exhaust it. The token itself is never shown beyond its last four characters (see
+[below](#what-the-token-can-reach)), but everything it can read is on the page.
 
 The setup page is part of that surface. On an install that has never been given a token, anyone
 who can reach the port can supply one; on a configured install, anyone who can reach it can
@@ -38,8 +38,9 @@ plain-HTTP deployment and 403 every POST there. Only the first hop's value is re
 
 ## What the token can reach
 
-The token is never rendered in the UI, and `--doctor` prints only its last 4 characters and its
-length. That protects the credential itself, not what it unlocks. Everything the token can read is
+Only the token's last four characters are ever shown: on the settings page, in `--doctor`, and, for
+a token set in the environment, in the startup log. For an environment token the last two also give
+its length. That protects the credential itself, not what it unlocks. Everything the token can read is
 on the page, so the token's scope is the instance's blast radius — grant it the four read
 permissions the README lists and nothing more.
 
@@ -57,6 +58,15 @@ runs:
 ```sh
 sqlite3 data/watchpost.db ".backup data/snapshot.db"
 ```
+
+To restore one, stop the container, delete `data/watchpost.db-wal` and `data/watchpost.db-shm`, copy
+the backup over `data/watchpost.db`, and start the container again. Sidecars left from the newer
+database can corrupt the restored one.
+
+A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
+watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a
+copy you take yourself as a credential. Setting `WATCHPOST_GITHUB_TOKEN` instead keeps the token out
+of the database.
 
 ## Reporting a vulnerability
 
