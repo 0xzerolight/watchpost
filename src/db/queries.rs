@@ -479,13 +479,16 @@ const CHANGE_STAT_COLUMNS: [ChangeMetric; 5] = [
 /// repo's previous reading started from zero, so its first reading is all
 /// downloads, and a new release's first day appears on that day.
 ///
-/// The `days` filter sits in the outer `SELECT`, never in the CTE. Filtering
-/// before the `LAG` would strip the predecessor of the window's first row and
-/// turn a level into a delta — the fake-spike-at-the-window-edge trap
-/// [`update_deltas_table`] documents at length. That one can bound its CTE by
-/// doubling the window because its rows are a rolling 14-day count; these are
-/// running totals with no such horizon, so the CTE reads full history and the
-/// outer `LIMIT` is what bounds the work that reaches the page.
+/// The `days` filter sits outside the `LAG`, never before it. Filtering first
+/// would strip the predecessor of the window's first row and turn a level into
+/// a delta — the fake-spike-at-the-window-edge trap [`update_deltas_table`]
+/// documents at length. That one can bound its CTE by doubling the window
+/// because its rows are a rolling 14-day count; these are running totals with
+/// no such horizon. The stats and pulls branches read full history, one row
+/// per repo per day. Release assets are a row per asset per day, enough to
+/// hold the one connection for seconds, so that branch starts each repo at its
+/// last reading before the window and [`asset_gains_cte`] looks any older
+/// predecessor up.
 ///
 /// `days == 0` is an empty range, not "all time" — matching [`dense_series`].
 pub fn recent_changes(
@@ -577,10 +580,17 @@ pub fn recent_changes(
         "WITH {}
          SELECT g.repo_id, r.name, g.date, 'downloads', SUM(g.gained) AS delta
          FROM asset_gains g JOIN repos r ON r.id = g.repo_id
-         WHERE g.date >= ?1
          GROUP BY g.repo_id, r.name, g.date
          HAVING delta <> 0",
-        asset_gains_cte("repo_id IN (SELECT id FROM repos WHERE tracked = 1 AND hidden = 0)")
+        asset_gains_cte(
+            "repos t
+             JOIN release_assets a ON a.repo_id = t.id
+              AND a.date >= COALESCE(
+                      (SELECT MAX(b.date) FROM release_assets b
+                       WHERE b.repo_id = t.id AND b.date < ?1),
+                      ?1)
+             WHERE t.tracked = 1 AND t.hidden = 0"
+        )
     ))?;
 
     let mut out: Vec<RepoChange> = grouped
@@ -996,13 +1006,16 @@ pub fn dense_downloads_total(
     Ok(out)
 }
 
-/// The downloads each release-asset reading gained, as two CTEs ending in
+/// The downloads each release-asset reading gained, as three CTEs ending in
 /// `asset_gains(repo_id, date, gained)`: the one arithmetic behind both the
 /// downloads in [`recent_changes`] and [`dense_downloads_gained`]. Each caller
 /// once spelled it out itself, and the two drifted: the feed summed raw
 /// differences, so a fallen count read as negative downloads, while the badges
-/// clamped it. `scope` is the rows' `WHERE` predicate, always a literal from
-/// this module and never input.
+/// clamped it.
+///
+/// Gains are reported from the day bound to `?1` on. `rows` is what to read
+/// for them: a `FROM` body binding `release_assets` as `a`, always a literal
+/// from this module and never input.
 ///
 /// Not the movement of the repo's total. That total is GitHub's own sum, so it
 /// drops when a release leaves the repo — deleted, or moved to another repo
@@ -1047,19 +1060,37 @@ pub fn dense_downloads_total(
 /// a reading day after its upload, such as a draft the token cannot see that
 /// is published later, still counts its first reading as a baseline.
 ///
-/// Callers filter dates outside these CTEs, never inside: the `LAG` has to see
-/// the reading before a window's first day, or that day's level reads as a
-/// gain, and every asset would be "first seen" on the window's first day.
-fn asset_gains_cte(scope: &'static str) -> String {
+/// `rows` must reach back past `?1` to each repo's previous reading day, or the
+/// window's first day would read as every asset's first and its whole level as
+/// a gain. It need not reach further. An asset missing from that one reading
+/// has an older predecessor, which `readings` seeks through
+/// `idx_assets_series`; reading only that far without the seek counted such an
+/// asset's return as a baseline in the feed while the badges, which read all
+/// history, counted its gain. "First seen" needs no such lookup, because the
+/// first rule accepts no upload older than the previous reading day. Only a
+/// row stamped with an upload time later than its own day can escape that, and
+/// there the shorter read is the one that recognises the new upload.
+fn asset_gains_cte(rows: &'static str) -> String {
     format!(
-        "readings AS (
-             SELECT repo_id, date, download_count AS v, created_at,
-                    LAG(download_count) OVER (
-                        PARTITION BY repo_id, release_tag, asset_name ORDER BY date
+        "seen AS (
+             SELECT a.repo_id, a.date, a.release_tag, a.asset_name,
+                    a.download_count AS v, a.created_at,
+                    LAG(a.download_count) OVER (
+                        PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date
                     ) AS prev,
-                    MIN(date) OVER (PARTITION BY repo_id, created_at) AS first_seen
-             FROM release_assets
-             WHERE {scope}
+                    MIN(a.date) OVER (PARTITION BY a.repo_id, a.created_at) AS first_seen
+             FROM {rows}
+         ),
+         readings AS (
+             SELECT repo_id, date, v, created_at, first_seen,
+                    COALESCE(prev, (
+                        SELECT p.download_count FROM release_assets p
+                        WHERE p.repo_id = seen.repo_id AND p.release_tag = seen.release_tag
+                          AND p.asset_name = seen.asset_name AND p.date < seen.date
+                        ORDER BY p.date DESC LIMIT 1
+                    )) AS prev
+             FROM seen
+             WHERE date >= ?1
          ),
          asset_gains AS (
              SELECT repo_id, date,
@@ -1104,15 +1135,15 @@ pub fn dense_downloads_gained(
     let today = chrono::Utc::now().date_naive();
     let start = today - chrono::Duration::days(i64::from(days) - 1);
 
+    // The whole history, because the page's window is all of it.
     let mut stmt = conn.prepare(&format!(
         "WITH {}
          SELECT date, SUM(gained) FROM asset_gains
-         WHERE date >= ?2
          GROUP BY date",
-        asset_gains_cte("repo_id = ?1")
+        asset_gains_cte("release_assets a WHERE a.repo_id = ?2")
     ))?;
     let observed: std::collections::HashMap<String, i64> = stmt
-        .query_map(params![repo_id, start.to_string()], |r| {
+        .query_map(params![start.to_string(), repo_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -3522,6 +3553,28 @@ mod tests {
                 .chain([None])
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// The feed reads only from the last reading before its window. An asset
+    /// absent from that one reading and back inside the window still gained
+    /// since the reading it was last in, as the badges say.
+    #[test]
+    fn an_asset_missing_from_the_reading_before_the_window_still_gains_when_it_returns() {
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        seed_release_asset(&c, &days_ago(6), "v1", "a.bin", 10);
+        seed_release_asset(&c, &days_ago(6), "v1", "b.bin", 100);
+        seed_release_asset(&c, &days_ago(4), "v1", "b.bin", 101);
+        seed_release_asset(&c, &days_ago(1), "v1", "a.bin", 15);
+        seed_release_asset(&c, &days_ago(1), "v1", "b.bin", 103);
+
+        let feed = recent_changes(&c, 3, 20).unwrap();
+        assert_eq!(
+            deltas_on(&feed, &days_ago(1)),
+            [(ChangeMetric::Downloads, 7)]
+        );
+        let gained = dense_downloads_gained(&c, 1, 3).unwrap();
+        assert_eq!(values(&gained), vec![None, Some(7), None]);
     }
 
     #[test]
