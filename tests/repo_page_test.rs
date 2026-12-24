@@ -29,7 +29,7 @@ use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
 use watchpost::state::AppState;
 use watchpost::types::{
-    AssetSnapshot, GhRepo, NewEvent, PopularDay, StatSnapshot, TrafficDay, TrafficKind,
+    AssetSnapshot, GhRepo, NewEvent, PopularDay, Release, StatSnapshot, TrafficDay, TrafficKind,
 };
 
 const REPO_A: &str = "octo/aaa";
@@ -1467,6 +1467,46 @@ async fn events_data_island_carries_the_markers() {
     // The read-only table renders the event with its kind badge.
     assert!(body.contains("Show HN: watchpost"), "body was {body}");
     assert!(body.contains("wp-kind-"), "kind badge missing: {body}");
+}
+
+/// A release needs nothing from the user: it is a marker, a row and a chip.
+#[tokio::test]
+async fn a_github_release_is_marked_without_an_event_being_typed() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let url = "https://github.com/octo/aaa/releases/tag/v1.0.0";
+    let release = Release {
+        id: 77,
+        tag: "v1.0.0".into(),
+        name: Some("First <stable>".into()),
+        url: Some(url.into()),
+        date: days_ago(2),
+        prerelease: false,
+    };
+    h.state
+        .db
+        .call(move |c| queries::replace_releases(c, ID_A, &[release]))
+        .await
+        .unwrap();
+
+    let body = body_string(h.get("/repos/1").await).await;
+    assert_eq!(
+        island(&body, "events-data"),
+        json!([{"id": 77, "date": days_ago(2), "kind": "release",
+                "title": "v1.0.0: First <stable>", "release": true}])
+    );
+    assert!(
+        body.contains(r#"<tr id="release-row-77" data-kind="release">"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!(
+            r#"<a href="{url}" rel="noopener noreferrer">v1.0.0: First &lt;stable&gt;</a>"#
+        )),
+        "{body}"
+    );
+    // The chip the filter mutes it with.
+    assert!(body.contains(r#"data-chip-kind="release""#), "{body}");
 }
 
 #[tokio::test]

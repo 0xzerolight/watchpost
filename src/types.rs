@@ -93,6 +93,17 @@ pub struct NewEvent {
     pub kind: Option<String>,
 }
 
+/// Where a timeline entry came from, which decides whether it can be edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSource {
+    /// Typed in by the user: a row of `events`.
+    Owner,
+    /// A published GitHub release, worked out from `releases` on every read
+    /// (see [`crate::timeline`]). It has no `events` row, so no route can
+    /// change or delete it.
+    GitHub,
+}
+
 /// Serialises straight into the JSON export — the events are as much a part
 /// of the record as the counters, since they are the only rows the user typed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -106,6 +117,26 @@ pub struct Event {
     pub kind: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Which table `id` belongs to: the two number their rows independently,
+    /// so an id alone does not name an entry. Not exported, because the export
+    /// ships `events` rows only.
+    #[serde(skip)]
+    pub source: EventSource,
+}
+
+/// One published release as GitHub lists it now. Drafts never become one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    /// GitHub's own release id, which a retag or a rename keeps.
+    pub id: i64,
+    pub tag: String,
+    /// GitHub leaves it empty when the release was never named.
+    pub name: Option<String>,
+    /// `None` when GitHub sent no usable `http(s)` link.
+    pub url: Option<String>,
+    /// UTC day it was published, like every chart column.
+    pub date: String,
+    pub prerelease: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

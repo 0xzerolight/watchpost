@@ -27,7 +27,7 @@ use crate::routes::html::{
 use crate::series::{
     downloads_removed, growth_per_period, last_observed, per_period, sum_observed,
 };
-use crate::types::{Event, PopularItem, PopularKind, RepoOverview};
+use crate::types::{Event, EventSource, PopularItem, PopularKind, RepoOverview};
 use crate::urlcheck::validate_event_url;
 
 /// The three sort indicators. Inline SVG rather than arrow characters: `↕`
@@ -347,9 +347,19 @@ pub struct EventImpact {
     /// Calendar days the after-window spans so far; [`IMPACT_DAYS`] once it
     /// is complete.
     pub after_days: usize,
-    /// Another event falls inside either window, so the change is not this
+    /// What else falls inside either window, so the change is not this
     /// event's alone.
-    pub overlaps: bool,
+    pub overlaps: Option<Overlap>,
+}
+
+/// The kind of neighbour an impact line admits to. A release GitHub reported
+/// is named apart from an event the user logged: in a repo that releases every
+/// week nearly every line has one, and a flat "overlaps another event" on all
+/// of them would hide the few that share their week with another post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlap {
+    Event,
+    Release,
 }
 
 /// Did the event move views and stars?
@@ -382,15 +392,26 @@ pub fn event_impact(series: ImpactSeries, event: &Event, events: &[Event]) -> Op
     let views_after = per_observed_day(series.views.get(day..=end)?)?;
     // Two observed days before the event mean `day >= 2`, so `day - 1` is safe.
     let window = labels[start].as_str()..=labels[end].as_str();
+    let shares_window = |source| {
+        events.iter().any(|other| {
+            other.source == source
+                && (other.source, other.id) != (event.source, event.id)
+                && window.contains(&other.date.as_str())
+        })
+    };
     Some(EventImpact {
         views_before,
         views_after,
         stars_before: level_change(series.stars, start, day - 1),
         stars_after: level_change(series.stars, day, end),
         after_days: end - day + 1,
-        overlaps: events
-            .iter()
-            .any(|other| other.id != event.id && window.contains(&other.date.as_str())),
+        overlaps: if shares_window(EventSource::Owner) {
+            Some(Overlap::Event)
+        } else if shares_window(EventSource::GitHub) {
+            Some(Overlap::Release)
+        } else {
+            None
+        },
     })
 }
 
@@ -443,8 +464,10 @@ fn impact_line(impact: &EventImpact) -> Html {
                 " (" (impact.after_days) " "
                 (plural(impact.after_days as i64, "day", "days")) " so far)"
             }
-            @if impact.overlaps {
-                " (overlaps another event)"
+            @match impact.overlaps {
+                Some(Overlap::Event) => " (overlaps another event)",
+                Some(Overlap::Release) => " (overlaps a release)",
+                None => {},
             }
         }
     }
@@ -458,6 +481,10 @@ pub struct EventMarker {
     pub date: String,
     pub kind: Option<String>,
     pub title: String,
+    /// Set on a release GitHub reported. It draws a smaller dot, and `id` is
+    /// then the release's: the row is `release-row-{id}`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub release: bool,
 }
 
 impl From<&Event> for EventMarker {
@@ -467,6 +494,7 @@ impl From<&Event> for EventMarker {
             date: e.date.clone(),
             kind: e.kind.clone(),
             title: e.title.clone(),
+            release: e.source == EventSource::GitHub,
         }
     }
 }
@@ -1591,18 +1619,19 @@ fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Html {
 /// table in a screenreader's table list, where a visible caption would only
 /// repeat the section's own heading.
 ///
-/// Past [`SHOWN_ROWS`] events the older rows carry `wp-more-row` and the
-/// table carries the disclosure hook. The newest ten are the ones a reader
-/// comes to edit, and 49 events made this section longer than the rest of the
-/// page together. The chart markers and `#events-data` keep every event. The
-/// id is the client's key for whether the reader opened the list.
+/// The older rows ([`older_rows`]) carry `wp-more-row` and the table carries
+/// the disclosure hook. The newest ten are the ones a reader comes to edit,
+/// and 49 events made this section longer than the rest of the page together.
+/// The chart markers and `#events-data` keep every event. The id is the
+/// client's key for whether the reader opened the list.
 ///
 /// Each row's impact line is worked out here from the series the view lends.
 /// The whole list goes in as well, because an event that shares a window with
 /// another says so instead of taking the credit alone.
 fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) -> Html {
-    let more = events.len() > SHOWN_ROWS;
-    let older = events.len().saturating_sub(SHOWN_ROWS);
+    let older_rows = older_rows(events);
+    let older = older_rows.iter().filter(|older| **older).count();
+    let more = older > 0;
     html! {
         table id="wp-events-table" class="wp-events" aria-label="Events"
             data-more=[more.then_some(SHOWN_ROWS)] {
@@ -1615,11 +1644,11 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                 }
             }
             tbody {
-                @for (i, event) in events.iter().enumerate() {
+                @for (event, older) in events.iter().zip(older_rows) {
                     (event_row(
                         repo_id,
                         event,
-                        i >= SHOWN_ROWS,
+                        older,
                         impact.and_then(|series| event_impact(series, event, events)).as_ref(),
                     ))
                 }
@@ -1653,6 +1682,27 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
     }
 }
 
+/// Which rows the client collapses: every one past the newest [`SHOWN_ROWS`]
+/// of its own source.
+///
+/// Counted per source because releases are often the more frequent of the two.
+/// Off one shared count a dozen patch releases pushed the user's own posts,
+/// the rows they come to edit, out of the list the page opens on.
+pub fn older_rows(events: &[Event]) -> Vec<bool> {
+    let (mut typed, mut releases) = (0, 0);
+    events
+        .iter()
+        .map(|event| {
+            let seen = match event.source {
+                EventSource::Owner => &mut typed,
+                EventSource::GitHub => &mut releases,
+            };
+            *seen += 1;
+            *seen > SHOWN_ROWS
+        })
+        .collect()
+}
+
 /// One event as a display row. Also served on its own by the cancel button,
 /// which works `older` out from the same section data, so the swapped-back
 /// row is byte-identical to the one the edit form replaced.
@@ -1663,10 +1713,17 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
 ///
 /// `impact` is the "did it work" line under the title. It is muted, because
 /// it annotates the event rather than being one.
+///
+/// A release from GitHub gets the same row without the buttons: there is no
+/// stored event behind it to change, and the row says so where they would be.
 pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&EventImpact>) -> Html {
     let base = format!("/repos/{repo_id}/events/{}", event.id);
+    let row_id = match event.source {
+        EventSource::Owner => format!("event-row-{}", event.id),
+        EventSource::GitHub => format!("release-row-{}", event.id),
+    };
     html! {
-        tr id=(format!("event-row-{}", event.id)) data-kind=[event.kind.as_deref()]
+        tr id=(row_id) data-kind=[event.kind.as_deref()]
             class=[older.then_some("wp-more-row")] {
             td { (event.date) }
             td {
@@ -1683,7 +1740,8 @@ pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&Event
                 // the write path is the only thing that keeps a `javascript:`
                 // value out of this href — maud escaping does not help, because
                 // such a value is a perfectly valid attribute string. Every row
-                // that reaches this point went through it.
+                // that reaches this point went through it, and so did a
+                // release's link (`GhRelease::published`).
                 @if let Some(url) = &event.url {
                     a href=(url) rel="noopener noreferrer" { (event.title) }
                 } @else {
@@ -1697,37 +1755,42 @@ pub fn event_row(repo_id: i64, event: &Event, older: bool, impact: Option<&Event
                 }
             }
             td {
-                // Each button disables itself for the life of its request: the
-                // swap that replaces it has not arrived yet, so a second press
-                // is a second request against a row that is already leaving.
-                // Delete points its indicator at the row, which `tr.htmx-request`
-                // fades — the section swap it triggers is too coarse to show
-                // which row is going.
-                // The ids are what app.js puts focus back on after the swap:
-                // `hx-disabled-elt` blurs the button at request start, so htmx's
-                // own restore has nothing to restore.
-                button type="button" class="wp-action" id=(format!("event-edit-{}", event.id))
-                    hx-get=(format!("{base}/edit"))
-                    hx-target="closest tr"
-                    hx-swap="outerHTML"
-                    hx-disabled-elt="this" { "Edit" (row_context(event)) }
-                // The prompt names the event and says the delete is final. The
-                // `data-confirm-*` hooks give the dialog a heading to match and
-                // a danger-styled "Delete" in place of "Confirm / Confirm".
-                button type="button" class="wp-action wp-action-danger"
-                    id=(format!("event-del-{}", event.id))
-                    hx-delete=(base)
-                    hx-confirm=(format!(
-                        "Delete “{}” ({})? This cannot be undone.",
-                        event.title, event.date
-                    ))
-                    data-confirm-title="Delete event"
-                    data-confirm-label="Delete"
-                    data-confirm-danger
-                    hx-target="#events-section"
-                    hx-swap="outerHTML"
-                    hx-disabled-elt="this"
-                    hx-indicator="closest tr" { "Delete" (row_context(event)) }
+                @match event.source {
+                    EventSource::GitHub => { span class="wp-muted wp-small" { "From GitHub" } }
+                    EventSource::Owner => {
+                        // Each button disables itself for the life of its request: the
+                        // swap that replaces it has not arrived yet, so a second press
+                        // is a second request against a row that is already leaving.
+                        // Delete points its indicator at the row, which `tr.htmx-request`
+                        // fades — the section swap it triggers is too coarse to show
+                        // which row is going.
+                        // The ids are what app.js puts focus back on after the swap:
+                        // `hx-disabled-elt` blurs the button at request start, so htmx's
+                        // own restore has nothing to restore.
+                        button type="button" class="wp-action" id=(format!("event-edit-{}", event.id))
+                            hx-get=(format!("{base}/edit"))
+                            hx-target="closest tr"
+                            hx-swap="outerHTML"
+                            hx-disabled-elt="this" { "Edit" (row_context(event)) }
+                        // The prompt names the event and says the delete is final. The
+                        // `data-confirm-*` hooks give the dialog a heading to match and
+                        // a danger-styled "Delete" in place of "Confirm / Confirm".
+                        button type="button" class="wp-action wp-action-danger"
+                            id=(format!("event-del-{}", event.id))
+                            hx-delete=(base)
+                            hx-confirm=(format!(
+                                "Delete “{}” ({})? This cannot be undone.",
+                                event.title, event.date
+                            ))
+                            data-confirm-title="Delete event"
+                            data-confirm-label="Delete"
+                            data-confirm-danger
+                            hx-target="#events-section"
+                            hx-swap="outerHTML"
+                            hx-disabled-elt="this"
+                            hx-indicator="closest tr" { "Delete" (row_context(event)) }
+                    }
+                }
             }
         }
     }
@@ -2929,6 +2992,7 @@ mod tests {
             kind: None,
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         };
         let out = event_row(1, &event, false, None).into_string();
         // Both actions: a second click during the first is a second request.
@@ -2974,6 +3038,7 @@ mod tests {
             kind: None,
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         };
         let row = event_row(1, &event, false, None).into_string();
         assert!(row.contains(r#"id="event-edit-7""#), "row was {row}");
@@ -3112,6 +3177,7 @@ mod tests {
             kind: Some("newsletter".into()),
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         };
         let out = event_row(1, &event, false, None).into_string();
         let class = kind_class(&event.kind);
@@ -3149,6 +3215,7 @@ mod tests {
             kind: Some("release".into()),
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         };
         let out = event_row(1, &event, false, None).into_string();
         assert!(
@@ -3214,6 +3281,7 @@ mod tests {
             kind: Some("reddit".into()),
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         };
         let out = event_row(1, &event, false, None).into_string();
         assert!(
@@ -3339,6 +3407,7 @@ mod tests {
                 kind: Some("hn".into()),
                 created_at: String::new(),
                 updated_at: String::new(),
+                source: EventSource::Owner,
             })
             .collect()
     }
@@ -3380,6 +3449,49 @@ mod tests {
             12,
             "out was {out}"
         );
+    }
+
+    fn from_github(id: i64, date: &str) -> Event {
+        Event {
+            title: format!("v{id}"),
+            url: Some(format!("https://github.com/o/r/releases/tag/v{id}")),
+            kind: Some("release".into()),
+            source: EventSource::GitHub,
+            ..dated(id, date)
+        }
+    }
+
+    /// Nothing on the row can change what GitHub says, and its marker names it
+    /// apart from an event with the same id.
+    #[test]
+    fn a_release_row_links_out_and_offers_no_edit() {
+        let events = [from_github(7, "2026-08-02"), dated(7, "2026-08-01")];
+        let out = events_section(&events_view(&events, &[])).into_string();
+        let row = &out[at(&out, r#"<tr id="release-row-7""#)..at(&out, r#"<tr id="event-row-7""#)];
+        assert!(row.contains(r#"data-kind="release""#), "row was {row}");
+        assert!(
+            row.contains(r#"<a href="https://github.com/o/r/releases/tag/v7""#),
+            "row was {row}"
+        );
+        assert!(row.contains("From GitHub"), "row was {row}");
+        assert!(!row.contains("<button"), "row was {row}");
+        assert!(
+            out.contains(concat!(
+                r#"[{"id":7,"date":"2026-08-02","kind":"release","title":"v7","release":true},"#,
+                r#"{"id":7,"date":"2026-08-01","kind":null,"title":"#
+            )),
+            "out was {out}"
+        );
+    }
+
+    #[test]
+    fn frequent_releases_do_not_collapse_the_users_own_events() {
+        let mut events: Vec<Event> = (0..12).map(|i| from_github(i, "2026-09-01")).collect();
+        events.extend(numbered_events(10));
+        let out = events_section(&events_view(&events, &[])).into_string();
+        assert_eq!(out.matches("wp-more-row").count(), 2, "out was {out}");
+        assert!(!out[at(&out, "event-row-1\"")..].contains("wp-more-row"));
+        assert!(out.contains("Show 2 older events"), "out was {out}");
     }
 
     #[test]
@@ -3429,6 +3541,7 @@ mod tests {
             kind: None,
             created_at: String::new(),
             updated_at: String::new(),
+            source: EventSource::Owner,
         }
     }
 
@@ -3459,7 +3572,7 @@ mod tests {
         assert_eq!(impact.stars_before, Some(0));
         assert_eq!(impact.stars_after, Some(4));
         assert_eq!(impact.after_days, 7);
-        assert!(!impact.overlaps);
+        assert_eq!(impact.overlaps, None);
     }
 
     #[test]
@@ -3517,14 +3630,29 @@ mod tests {
         };
         let event = dated(1, "2026-09-10");
         for (other, overlaps) in [
-            ("2026-09-05", true),
-            ("2026-09-14", true),
-            ("2026-09-01", false),
+            ("2026-09-05", Some(Overlap::Event)),
+            ("2026-09-14", Some(Overlap::Event)),
+            ("2026-09-01", None),
         ] {
             let events = [event.clone(), dated(2, other)];
             let impact = event_impact(series, &event, &events).expect("observed");
             assert_eq!(impact.overlaps, overlaps, "{other}");
         }
+
+        // A release is named as one, unless the user's own event is there too.
+        // Its id comes from GitHub, so it can equal the event's.
+        let release = from_github(1, "2026-09-05");
+        let mut events = vec![event.clone(), release];
+        let impact = event_impact(series, &event, &events).expect("observed");
+        assert_eq!(impact.overlaps, Some(Overlap::Release));
+        assert!(
+            impact_line(&impact)
+                .into_string()
+                .contains("(overlaps a release)")
+        );
+        events.push(dated(2, "2026-09-14"));
+        let impact = event_impact(series, &event, &events).expect("observed");
+        assert_eq!(impact.overlaps, Some(Overlap::Event));
     }
 
     #[test]
@@ -3535,7 +3663,7 @@ mod tests {
             stars_before: None,
             stars_after: None,
             after_days: 7,
-            overlaps: false,
+            overlaps: None,
         };
         let out = impact_line(&impact).into_string();
         assert!(out.contains("Views/day 0 → 30</div>"), "{out}");
@@ -3556,7 +3684,7 @@ mod tests {
                 stars_before: None,
                 stars_after: None,
                 after_days: 7,
-                overlaps: false,
+                overlaps: None,
             })
             .into_string()
         };
@@ -3581,7 +3709,7 @@ mod tests {
             stars_before: Some(0),
             stars_after: Some(6),
             after_days: 2,
-            overlaps: true,
+            overlaps: Some(Overlap::Event),
         };
         assert_eq!(
             impact_line(&impact).into_string(),

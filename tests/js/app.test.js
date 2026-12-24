@@ -317,3 +317,24 @@ test("kindSlot agrees with kind_class in src/routes/html/mod.rs", () => {
     assert.ok(slot >= 1 && slot <= 7, `${kind} -> ${slot}`);
   }
 });
+
+// --- Markers ---------------------------------------------------------------
+
+test("the marker lane answers for the nearest column, however close the dots", () => {
+  // Columns 4px apart, half of what the pointer can reach.
+  const labels = days("2026-08-01", 3);
+  const events = labels.map((date, i) => ({ id: i, date, kind: "release", release: true }));
+  const chart = {
+    chartArea: { top: 100 },
+    scales: { x: { getPixelForValue: (i) => i * 4, getValueForPixel: (x) => x / 4 } },
+    $wp: { events, bucketOf: new Map(labels.map((date, i) => [date, i])) },
+  };
+  const ids = (x, y) => app.hitsAt(chart, x, y).map((ev) => ev.id);
+
+  assert.deepEqual(ids(1, 95), [0]);
+  assert.deepEqual(ids(5, 95), [1]);
+  assert.deepEqual(ids(16, 95), [2]);
+  assert.deepEqual(ids(17, 95), []);
+  // The plot below the lane belongs to the data.
+  assert.deepEqual(ids(4, 100), []);
+});

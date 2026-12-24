@@ -12,7 +12,7 @@
  *
  * The page hands data over in JSON islands rather than in generated code:
  *   #chart-data   {days, labels:[YYYY-MM-DD…], series:{stars, views_count, …}}
- *   #events-data  [{id, date, kind, title}…]
+ *   #events-data  [{id, date, kind, title, release?}…]  (release: from GitHub)
  *   .spark-data   [Option<i64>…]  (one per dashboard card, keyed by class)
  * Every series is dense — one slot per UTC day in the window — which is what
  * lets a category axis double as a date index. A `null` is a genuine "not
@@ -670,6 +670,14 @@
   var HIT_PX = 8;
 
   /*
+   * Dot radii. A release comes from GitHub by itself and there can be one a
+   * week, so its dot is the smaller: a full-size row of them drowned the few
+   * events the reader logged, which are what the lane is read for.
+   */
+  var DOT_PX = 3.5;
+  var RELEASE_DOT_PX = 2.75;
+
+  /*
    * Place an already-visible tip beside a page-coordinate point, flipped away
    * from the viewport edges.
    *
@@ -704,12 +712,17 @@
     tip.style.top = y + "px";
   }
 
+  /* The table row behind a marker. Events and releases number separately. */
+  function rowId(ev) {
+    return (ev.release ? "release-row-" : "event-row-") + ev.id;
+  }
+
   /*
    * Scroll an event's table row into view and flash it, so a click on an
    * event's column answers "which event is this?" without the reader hunting.
    */
-  function focusRow(id) {
-    var row = document.getElementById("event-row-" + id);
+  function focusRow(ev) {
+    var row = document.getElementById(rowId(ev));
     if (!row) {
       return;
     }
@@ -767,11 +780,20 @@
       }
       out.push({ event: ev, x: scale.getPixelForValue(idx) });
     });
+    // Releases first, so in a shared column the reader's own event is drawn
+    // on top. The sort is stable, so each half stays newest first.
+    out.sort(function (a, b) {
+      return (a.event.release ? 0 : 1) - (b.event.release ? 0 : 1);
+    });
     return out;
   }
 
   /*
-   * The events whose dots are under the pointer, which has to be in the lane.
+   * The events of the one column whose dots are nearest the pointer, which has
+   * to be in the lane. One column, not every column in reach: a repo that
+   * releases often puts dots closer together than `HIT_PX`, and taking them
+   * all described the newest one instead of the one under the pointer.
+   *
    * The old zone ran the column's full height plus 8px either side, so on an
    * event day the bar itself was a marker target, and hovering it traded the
    * figures for the event.
@@ -781,13 +803,14 @@
     if (!area || y < area.top - LANE_PX || y >= area.top) {
       return [];
     }
-    return placedEvents(chart)
-      .filter(function (placed) {
-        return Math.abs(placed.x - x) <= HIT_PX;
-      })
-      .map(function (placed) {
-        return placed.event;
-      });
+    var placed = placedEvents(chart);
+    var nearest = placed.reduce(function (best, item) {
+      return Math.abs(item.x - x) < Math.abs(best - x) ? item.x : best;
+    }, Infinity);
+    if (!(Math.abs(nearest - x) <= HIT_PX)) {
+      return [];
+    }
+    return eventsInBucket(chart, chart.scales.x.getValueForPixel(nearest));
   }
 
   /*
@@ -882,14 +905,10 @@
         }
         var colour = kindColor(item.event.kind);
         // The drop line is on demand: only the column whose dot is under the
-        // pointer draws one, so a chart with a busy month rests as a row of
+        // pointer draws one (`hoverX` is that column's own pixel), so a chart with a busy month rests as a row of
         // dots instead of a fence through the data. Solid — a dash pattern is
         // noise, and the dashes used to be the loudest thing on the plot.
-        if (
-          hoverX !== null &&
-          hoverX !== undefined &&
-          Math.abs(item.x - hoverX) <= HIT_PX
-        ) {
+        if (item.x === hoverX) {
           ctx.strokeStyle = hexToRgba(colour, 0.5);
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -902,7 +921,13 @@
         // colour, ringed in the card surface so it separates from a
         // neighbouring dot.
         ctx.beginPath();
-        ctx.arc(item.x, area.top - LANE_PX / 2, 3.5, 0, Math.PI * 2);
+        ctx.arc(
+          item.x,
+          area.top - LANE_PX / 2,
+          item.event.release ? RELEASE_DOT_PX : DOT_PX,
+          0,
+          Math.PI * 2,
+        );
         ctx.fillStyle = colour;
         ctx.fill();
         ctx.lineWidth = 2;
@@ -947,7 +972,12 @@
           window.matchMedia("(pointer: coarse)").matches;
         var jumpTo = coarse ? hits : events;
         if (jumpTo.length) {
-          focusRow(jumpTo[0].id);
+          // The reader's own event ahead of a release sharing its column.
+          focusRow(
+            jumpTo.find(function (ev) {
+              return !ev.release;
+            }) || jumpTo[0],
+          );
         }
         return;
       }
@@ -958,12 +988,12 @@
       chart.canvas.style.cursor = events.length ? "pointer" : "";
       setHover(
         chart,
-        hits.length ? e.x : null,
-        hits
-          .map(function (ev) {
-            return ev.id;
-          })
-          .join(","),
+        hits.length
+          ? chart.scales.x.getPixelForValue(
+              chart.$wp.bucketOf.get(hits[0].date),
+            )
+          : null,
+        hits.map(rowId).join(","),
       );
     },
   };
@@ -983,6 +1013,13 @@
    * column's figures (see `LANE_PX` for the marker tip it replaced).
    */
   var chartTipEl = null;
+
+  /*
+   * How many releases one column lists before it counts the rest. A month
+   * column can hold dozens, which made a tip taller than the window. Events
+   * the reader logged are always listed in full.
+   */
+  var TIP_RELEASES = 3;
 
   function chartTip() {
     if (chartTipEl && chartTipEl.isConnected) {
@@ -1102,9 +1139,19 @@
       // The bucket's width decides, not its key: a week's key is its Monday,
       // so an event on that day matched it and lost its date.
       var wide = chart.$wp.kind !== "day";
+      var releases = 0;
       events.forEach(function (ev) {
+        if (ev.release && ++releases > TIP_RELEASES) {
+          return;
+        }
         tip.appendChild(eventLine(ev, wide));
       });
+      if (releases > TIP_RELEASES) {
+        var more = document.createElement("div");
+        more.className = "wp-tip-event wp-muted wp-small";
+        more.textContent = "+" + (releases - TIP_RELEASES) + " more from GitHub";
+        tip.appendChild(more);
+      }
     }
 
     tip.classList.add("wp-visible");
@@ -3269,6 +3316,7 @@
       countObserved: countObserved,
       fmtUtc: fmtUtc,
       getBucketKind: getBucketKind,
+      hitsAt: hitsAt,
       isoMonday: isoMonday,
       kindSlot: kindSlot,
       normalisePeriod: normalisePeriod,

@@ -30,7 +30,7 @@ use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
 use watchpost::state::AppState;
-use watchpost::types::{Event, GhRepo, StatSnapshot, TrafficDay, TrafficKind};
+use watchpost::types::{Event, GhRepo, Release, StatSnapshot, TrafficDay, TrafficKind};
 
 const REPO_A: &str = "octo/aaa";
 const ID_A: i64 = 1;
@@ -370,6 +370,56 @@ async fn create_lands_row_and_markers() {
 
 /// The impact line comes from series the mutation response loads itself, so
 /// a swapped section keeps it, and so does the row Cancel swaps back.
+/// Logging a release by hand replaces the automatic entry, deleting the event
+/// brings it back, and no event route reaches the release itself.
+#[tokio::test]
+async fn a_release_logged_by_hand_stands_in_for_the_automatic_one() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let release = Release {
+        id: 77,
+        tag: "v1.2.0".into(),
+        name: None,
+        url: Some("https://github.com/octo/aaa/releases/tag/v1.2.0".into()),
+        date: "2026-08-10".into(),
+        prerelease: false,
+    };
+    h.state
+        .db
+        .call(move |c| queries::replace_releases(c, ID_A, &[release]))
+        .await
+        .unwrap();
+
+    let typed = [
+        ("date", "2026-08-10"),
+        ("title", "Released v1.2.0"),
+        ("kind", "release"),
+    ];
+    let body = body_string(h.send("POST", "/repos/1/events", &typed).await).await;
+    let markers = island(&body, "events-data");
+    assert_eq!(markers.as_array().unwrap().len(), 1, "{markers}");
+    assert_eq!(markers[0]["title"], json!("Released v1.2.0"));
+    assert!(!body.contains("release-row-"), "{body}");
+
+    let id = h.events(ID_A).await[0].id;
+    let uri = format!("/repos/1/events/{id}");
+    let body = body_string(h.send("DELETE", &uri, &[]).await).await;
+    let markers = island(&body, "events-data");
+    assert_eq!(markers.as_array().unwrap().len(), 1, "{markers}");
+    assert_eq!(markers[0]["title"], json!("v1.2.0"));
+
+    for (method, uri) in [
+        ("PUT", "/repos/1/events/77"),
+        ("DELETE", "/repos/1/events/77"),
+    ] {
+        let resp = h.send(method, uri, &typed).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method}");
+    }
+    for uri in ["/repos/1/events/77", "/repos/1/events/77/edit"] {
+        assert_eq!(h.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn a_mutation_response_keeps_the_impact_lines() {
     let h = harness();

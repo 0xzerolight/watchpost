@@ -807,6 +807,95 @@ async fn downloads_total(state: &AppState) -> Option<i64> {
         .unwrap()
 }
 
+/// `(date, title, kind, url)` of each timeline entry, newest first.
+async fn timeline(state: &AppState) -> Vec<(String, String, String, Option<String>)> {
+    state
+        .db
+        .call(|c| queries::timeline(c, ID_A))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.date, e.title, e.kind.unwrap_or_default(), e.url))
+        .collect()
+}
+
+#[tokio::test]
+async fn published_releases_join_the_timeline_and_drafts_do_not() {
+    let server = MockServer::start().await;
+    mount_discovery(&server, vec![repo_json(ID_A, REPO_A)]).await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    let page = |tag: &str| format!("https://github.com/{REPO_A}/releases/tag/{tag}");
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}/releases")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 4, "tag_name": "v3", "name": null, "draft": true, "prerelease": false,
+             "published_at": null, "html_url": page("untagged-1"), "assets": []},
+            // Published just before midnight UTC. No assets, so nothing in
+            // `release_assets` knows about it.
+            {"id": 3, "tag_name": "v2", "name": "Big rewrite", "draft": false,
+             "prerelease": false, "published_at": "2026-08-02T23:59:59Z",
+             "html_url": page("v2"), "assets": []},
+            {"id": 2, "tag_name": "v2-rc1", "name": "", "draft": false, "prerelease": true,
+             "published_at": "2026-08-01T09:00:00Z", "html_url": page("v2-rc1"), "assets": []},
+            // The link reaches an `href`, so it gets the check a typed one does.
+            {"id": 1, "tag_name": "v1", "name": "v1", "draft": false, "prerelease": false,
+             "published_at": "2026-07-30T09:00:00Z", "html_url": "javascript:alert(1)",
+             "assets": [{"name": "app.bin", "download_count": 12}]},
+        ])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    run_cycle(state.clone()).await;
+    // A second read of the same list adds nothing.
+    run_cycle(state.clone()).await;
+
+    let entry = |date: &str, title: &str, kind: &str, url: Option<String>| {
+        (date.to_owned(), title.to_owned(), kind.to_owned(), url)
+    };
+    assert_eq!(
+        timeline(&state).await,
+        [
+            entry("2026-08-02", "v2: Big rewrite", "release", Some(page("v2"))),
+            entry("2026-08-01", "v2-rc1", "pre-release", Some(page("v2-rc1"))),
+            entry("2026-07-30", "v1", "release", None),
+        ]
+    );
+    // Worked out on read: nothing was written among the user's own events.
+    assert_eq!(count(&state, "events").await, 0);
+}
+
+#[tokio::test]
+async fn a_release_deleted_on_github_leaves_and_a_failed_read_removes_nothing() {
+    let server = MockServer::start().await;
+    mount_discovery(&server, vec![repo_json(ID_A, REPO_A)]).await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    let release = |id: i64, tag: &str| json!({"id": id, "tag_name": tag, "published_at": "2026-08-01T09:00:00Z", "assets": []});
+    let once = |status: u16, body: Value| {
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO_A}/releases")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .with_priority(1)
+            .up_to_n_times(1)
+    };
+
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    // Equal priority, so each answers one read in the order mounted.
+    let both = json!([release(2, "v2"), release(1, "v1")]);
+    once(200, both).mount(&server).await;
+    once(403, json!({})).mount(&server).await;
+    once(200, json!([release(2, "v2")])).mount(&server).await;
+    once(200, json!([])).mount(&server).await;
+
+    for expected in [2, 2, 1, 0] {
+        run_cycle(state.clone()).await;
+        assert_eq!(count(&state, "releases").await, expected);
+    }
+}
+
 #[tokio::test]
 async fn discovery_failure_falls_back_to_per_repo() {
     let server = MockServer::start().await;

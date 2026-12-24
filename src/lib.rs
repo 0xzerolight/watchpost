@@ -18,5 +18,6 @@ pub mod routes;
 pub mod schedule;
 pub mod series;
 pub mod state;
+pub mod timeline;
 pub mod types;
 pub mod urlcheck;
