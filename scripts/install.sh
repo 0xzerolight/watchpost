@@ -136,18 +136,26 @@ main() {
     upsert_env "WATCHPOST_HOST_PORT" "$PORT" "$ENV_FILE"
     # The compose files up to v1.5.0 name the "latest" image outright. A pin
     # saved next to one would do nothing now and move the image on a later run.
-    if grep -q 'WATCHPOST_VERSION' "$COMPOSE_FILE"; then
-        if [ -n "$VERSION" ]; then
-            upsert_env "WATCHPOST_VERSION" "$VERSION" "$ENV_FILE"
-        fi
-        # Read back rather than taken from $VERSION: a pin from an earlier run
-        # holds until it is removed, so say that it is there.
-        PINNED="$(sed -n "s/^WATCHPOST_VERSION=[\"']\{0,1\}\([0-9A-Za-z_.-]\{1,\}\).*/\1/p" "$ENV_FILE" | tail -n 1)"
-        if [ -n "$PINNED" ] && [ "$PINNED" != "latest" ]; then
+    CAN_PIN=no
+    if grep -q 'WATCHPOST_VERSION' "$COMPOSE_FILE"; then CAN_PIN=yes; fi
+    if [ "$CAN_PIN" = yes ] && [ -n "$VERSION" ]; then
+        upsert_env "WATCHPOST_VERSION" "$VERSION" "$ENV_FILE"
+    fi
+    # Read back rather than taken from $VERSION: a pin from an earlier run holds
+    # until it is removed, so say that it is there.
+    PINNED="$(sed -n "s/^WATCHPOST_VERSION=[\"']\{0,1\}\([0-9A-Za-z_.-]\{1,\}\).*/\1/p" "$ENV_FILE" | tail -n 1)"
+    if [ "$PINNED" = "latest" ]; then PINNED=""; fi
+    if [ "$CAN_PIN" = yes ]; then
+        if [ -n "$PINNED" ]; then
             info "The image is pinned to ${PINNED}. To follow the latest one, remove WATCHPOST_VERSION from ${ENV_FILE}"
         fi
-    elif [ -n "$VERSION" ]; then
-        warn "The compose file at ${BRANCH} cannot pin the image: this runs the latest one, not ${VERSION}."
+    else
+        if [ -n "$VERSION" ]; then
+            warn "The compose file at ${BRANCH} cannot pin the image: this runs the latest one, not ${VERSION}."
+        fi
+        if [ -n "$PINNED" ]; then
+            warn "The ${PINNED} saved in ${ENV_FILE} has no effect with the compose file at ${BRANCH}, but a later install can bring it back. To prevent that, remove WATCHPOST_VERSION from the file."
+        fi
     fi
     chmod 600 "$ENV_FILE"
 
@@ -159,6 +167,9 @@ main() {
 
     # --- Pull and start ---
     cd "$INSTALL_DIR"
+    # Compose prefers the shell's value, even an empty one, to the .env just
+    # reported on. A later plain `docker compose up -d` would not have it.
+    unset WATCHPOST_VERSION
     info "Pulling the image..."
     # Fail with something actionable: the usual cause here is the image not being
     # publicly pullable, and `set -e` alone would surface only Docker's "denied".

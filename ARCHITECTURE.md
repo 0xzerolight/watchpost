@@ -91,7 +91,8 @@ The schema is deliberately opinionated about what a missing number means:
   replaces a repo's rows, so a deleted release leaves with the next sync. Drafts are never stored.
   The repo page merges these rows with `events` on every render (`src/timeline.rs`) and never copies
   them there, so nothing in the app can edit one. A release the user logged by hand, as an event of
-  kind `release` on the same UTC day that names the tag or links to the release, is left out.
+  kind `release` or `pre-release` on the same UTC day that names the tag or links to the release,
+  is left out.
 - Before any schema upgrade the database is copied through SQLite's backup API to
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
