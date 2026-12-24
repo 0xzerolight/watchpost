@@ -6,72 +6,16 @@
 //! and a page that loses `historyCacheSize = 0` only breaks on the back button.
 //! Both failures are invisible to a smoke test, so they are pinned here.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
+use std::collections::BTreeSet;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
-use url::Url;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::Db;
-use watchpost::gh_client::GhClient;
+use common::{TOKEN, app, body_string, get, header, minted_token};
 use watchpost::routes::assets::asset_href;
-use watchpost::routes::router;
-use watchpost::state::AppState;
-
-/// A well-formed token: 64 lowercase hex chars, the shape the middleware mints.
-/// Anything else is rejected as malformed and replaced.
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-fn app() -> Router {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    router(Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    )))
-}
-
-async fn get(uri: &str) -> axum::response::Response {
-    app()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap()
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-fn header(resp: &axum::response::Response, name: &str) -> String {
-    resp.headers()
-        .get(name)
-        .unwrap_or_else(|| panic!("missing {name} header"))
-        .to_str()
-        .unwrap()
-        .to_owned()
-}
 
 // ---------------------------------------------------------------------------
 // serve_asset
@@ -564,15 +508,7 @@ async fn the_repositories_page_renders_the_base_layout() {
     let resp = get("/repos").await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let set_cookie = header(&resp, "set-cookie");
-    let cookie_token = set_cookie
-        .split(';')
-        .next()
-        .unwrap()
-        .trim()
-        .strip_prefix("wp_csrf_http=")
-        .expect("first visit must set wp_csrf_http")
-        .to_owned();
+    let cookie_token = minted_token(&resp);
     assert_eq!(cookie_token.len(), 64);
 
     let body = body_string(resp).await;

@@ -5,46 +5,16 @@
 //! decompressor is vendored for the tests, and a body that is both materially
 //! smaller and starts with the format's signature cannot be the plain text.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
-use url::Url;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::Db;
-use watchpost::gh_client::GhClient;
-use watchpost::routes::router;
-use watchpost::state::AppState;
+use common::app;
 
 /// The largest thing watchpost serves, and the reason this layer exists.
 const CHART_JS: &str = "/assets/chart-4.6.4.umd.js";
-
-fn app() -> Router {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    router(Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    )))
-}
 
 /// `GET uri`, optionally announcing an encoding the client accepts.
 async fn get(uri: &str, accept_encoding: Option<&str>) -> axum::response::Response {

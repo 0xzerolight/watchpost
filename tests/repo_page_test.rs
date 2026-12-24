@@ -12,24 +12,19 @@
 //! falls back to the default ("all") rather than 400ing or rendering an
 //! arbitrary window.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use url::Url;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
-use watchpost::gh_client::GhClient;
-use watchpost::routes::router;
-use watchpost::state::AppState;
+use common::{
+    Harness, at, body_string, days_ago, gh_repo, harness, island, labels, store_repo, tail,
+};
+use watchpost::db::queries;
 use watchpost::types::{
-    AssetSnapshot, GhRepo, NewEvent, PopularDay, Release, StatSnapshot, TrafficDay, TrafficKind,
+    GhRepo, NewEvent, PopularDay, Release, StatSnapshot, TrafficDay, TrafficKind,
 };
 
 const REPO_A: &str = "octo/aaa";
@@ -39,48 +34,7 @@ const ID_A: i64 = 1;
 // Harness
 // ---------------------------------------------------------------------------
 
-struct Harness {
-    app: Router,
-    state: Arc<AppState>,
-}
-
-/// The GitHub client points at a dead address: rendering a repo page is a
-/// read-only db operation and must never spend a request.
-fn harness() -> Harness {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    ));
-    Harness {
-        app: router(Arc::clone(&state)),
-        state,
-    }
-}
-
 impl Harness {
-    async fn get(&self, uri: &str) -> axum::response::Response {
-        self.app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-    }
-
     /// A GET carrying htmx's `HX-Target` header, as a swap request would.
     async fn get_targeting(&self, uri: &str, target: &str) -> axum::response::Response {
         self.app
@@ -101,45 +55,12 @@ impl Harness {
     }
 
     async fn seed_repo_with_homepage(&self, id: i64, name: &str, homepage: &str) {
-        let repo: GhRepo = serde_json::from_value(json!({
-            "id": id,
-            "full_name": name,
-            "description": "a repo",
-            "homepage": homepage,
-            "archived": false,
-            "fork": false,
-            "stargazers_count": 10,
-            "forks_count": 4,
-            "subscribers_count": 3,
-            "open_issues_count": 5,
-        }))
-        .unwrap();
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_repo(c, &repo)?;
-                queries::set_tracked(c, id, true)
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn seed_stars(&self, id: i64, date: String, stars: i64) {
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_stats(
-                    c,
-                    id,
-                    &date,
-                    &StatSnapshot {
-                        stars: Some(stars),
-                        ..StatSnapshot::default()
-                    },
-                )
-            })
-            .await
-            .unwrap();
+        let repo = GhRepo {
+            description: Some("a repo".into()),
+            homepage: Some(homepage.to_owned()),
+            ..gh_repo(id, name)
+        };
+        store_repo(&self.state.db, repo, true).await;
     }
 
     /// Forks, watchers, open issues and open PRs as read on `date`.
@@ -187,33 +108,6 @@ impl Harness {
             .unwrap();
     }
 
-    async fn seed_asset(&self, id: i64, date: String, tag: &str, asset: &str, downloads: i64) {
-        self.seed_uploaded_asset(id, date, tag, asset, downloads, None)
-            .await;
-    }
-
-    async fn seed_uploaded_asset(
-        &self,
-        id: i64,
-        date: String,
-        tag: &str,
-        asset: &str,
-        downloads: i64,
-        created_at: Option<String>,
-    ) {
-        let snapshot = AssetSnapshot {
-            release_tag: tag.to_owned(),
-            asset_name: asset.to_owned(),
-            download_count: downloads,
-            created_at,
-        };
-        self.state
-            .db
-            .call(move |c| queries::upsert_release_assets(c, id, &date, &[snapshot]))
-            .await
-            .unwrap();
-    }
-
     async fn seed_clones(&self, id: i64, date: String, count: i64, uniques: i64) {
         self.state
             .db
@@ -229,14 +123,6 @@ impl Harness {
                     }],
                 )
             })
-            .await
-            .unwrap();
-    }
-
-    async fn seed_pulls(&self, id: i64, date: String, count: i64) {
-        self.state
-            .db
-            .call(move |c| queries::upsert_container_pulls(c, id, &date, count))
             .await
             .unwrap();
     }
@@ -288,50 +174,9 @@ impl Harness {
     }
 }
 
-fn days_ago(n: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::days(n))
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-fn island(body: &str, id: &str) -> Value {
-    let open = format!(r#"<script type="application/json" id="{id}">"#);
-    let rest = body
-        .split(&open)
-        .nth(1)
-        .unwrap_or_else(|| panic!("no {id} island in {body}"));
-    let json = rest.split("</script>").next().expect("island must close");
-    serde_json::from_str(json).unwrap_or_else(|e| panic!("bad {id} json {json:?}: {e}"))
-}
-
 fn series(payload: &Value, name: &str) -> Vec<Option<i64>> {
     serde_json::from_value(payload["series"][name].clone())
         .unwrap_or_else(|e| panic!("series {name} missing/ill-shaped: {e}"))
-}
-
-fn labels(payload: &Value) -> Vec<String> {
-    serde_json::from_value(payload["labels"].clone()).expect("labels missing/ill-shaped")
-}
-
-/// The last `n` values of a series. The payload always spans the whole history
-/// (the client zooms by slicing it), so a test about a handful of recent days
-/// asserts on its tail rather than on the whole array.
-fn tail(values: &[Option<i64>], n: usize) -> Vec<Option<i64>> {
-    values[values.len() - n..].to_vec()
-}
-
-/// Position of `needle` in `haystack`, for asserting relative row order.
-fn at(haystack: &str, needle: &str) -> usize {
-    haystack
-        .find(needle)
-        .unwrap_or_else(|| panic!("{needle:?} not found in {haystack}"))
 }
 
 // ---------------------------------------------------------------------------

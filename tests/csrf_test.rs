@@ -6,6 +6,8 @@
 //! extensions *before* the handler ran (i.e. the first rendered page can embed
 //! a token that the very next POST will accept).
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -13,10 +15,9 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use tower::ServiceExt;
 
+use common::{TOKEN, body_string};
 use watchpost::csrf::{CsrfToken, csrf_middleware};
 
-/// A well-formed token: 64 lowercase hex chars, the shape the middleware mints.
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// A second well-formed token, for proving a mismatch is rejected on its merits.
 const OTHER_TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
@@ -26,13 +27,6 @@ fn app() -> Router {
         .route("/plain", get(async || "ok"))
         .route("/act", post(async || "ok"))
         .layer(axum::middleware::from_fn(csrf_middleware))
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 /// `wp_csrf_http=<token>; Path=/; SameSite=Lax; Max-Age=…` → `<token>`.

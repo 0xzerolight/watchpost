@@ -6,35 +6,33 @@
 //! a second "Sync now" click while a cycle is in flight must not start a second
 //! cycle — proven by counting the requests wiremock actually received.
 
+mod common;
+
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use serde_json::{Value, json};
+use serde_json::json;
 use tower::ServiceExt;
-use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use chrono_tz::Tz;
+use common::{
+    TOKEN, body_string, config, get_from, gh_repo, minted_token, mount_json, mount_rate_limit,
+    repo_json, state_with, store_repo, with_csrf,
+};
 use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
-use watchpost::gh_client::GhClient;
+use watchpost::db::queries;
 use watchpost::routes::router;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
-use watchpost::types::GhRepo;
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
 const ID_A: i64 = 1;
 const ID_B: i64 = 2;
-/// A well-formed CSRF token: 64 lowercase hex chars. The POSTs below are
-/// rejected for the missing header, not for a malformed cookie.
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -54,28 +52,14 @@ async fn harness() -> Harness {
 /// text is distinguishable so a leak is unambiguous.
 async fn harness_with_token(token: &str, source: TokenSource) -> Harness {
     let server = MockServer::start().await;
-    let base: Url = server.uri().parse().unwrap();
     let cfg = Config {
         github_token: match source {
             TokenSource::Env => Some(token.to_owned()),
             _ => None,
         },
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
+        ..config(server.uri().parse().unwrap())
     };
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new(token, base).unwrap()),
-        Some(token),
-        source,
-    ));
+    let state = state_with(cfg, Some(token), source);
     Harness {
         app: router(Arc::clone(&state)),
         server,
@@ -85,11 +69,7 @@ async fn harness_with_token(token: &str, source: TokenSource) -> Harness {
 
 impl Harness {
     async fn get(&self, uri: &str) -> axum::response::Response {
-        self.app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap()
+        get_from(&self.app, uri).await
     }
 
     /// GET as htmx would, targeting `target_id` (htmx sends the bare id).
@@ -112,9 +92,7 @@ impl Harness {
         self.app
             .clone()
             .oneshot(
-                Request::post(uri)
-                    .header("cookie", format!("wp_csrf_http={token}"))
-                    .header("x-csrf-token", token)
+                with_csrf(Request::post(uri), token)
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(body.to_owned()))
                     .unwrap(),
@@ -127,30 +105,11 @@ impl Harness {
     async fn csrf_token(&self) -> String {
         let resp = self.get("/settings").await;
         assert_eq!(resp.status(), StatusCode::OK);
-        resp.headers()
-            .get("set-cookie")
-            .expect("first visit must set wp_csrf_http")
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .trim()
-            .strip_prefix("wp_csrf_http=")
-            .unwrap()
-            .to_owned()
+        minted_token(&resp)
     }
 
     async fn seed(&self, id: i64, name: &str, tracked: bool) {
-        let repo = gh_repo(id, name);
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_repo(c, &repo)?;
-                queries::set_tracked(c, id, tracked)
-            })
-            .await
-            .unwrap();
+        store_repo(&self.state.db, gh_repo(id, name), tracked).await;
     }
 
     async fn tracked_ids(&self) -> HashSet<i64> {
@@ -202,42 +161,6 @@ impl Harness {
     }
 }
 
-fn repo_json(id: i64, name: &str) -> Value {
-    json!({
-        "id": id,
-        "full_name": name,
-        "description": "desc",
-        "homepage": null,
-        "archived": false,
-        "fork": false,
-        "stargazers_count": 10,
-        "forks_count": 4,
-        "subscribers_count": 3,
-        "open_issues_count": 5,
-    })
-}
-
-fn gh_repo(id: i64, name: &str) -> GhRepo {
-    serde_json::from_value(repo_json(id, name)).unwrap()
-}
-
-async fn mount_json(server: &MockServer, p: String, body: Value) {
-    Mock::given(method("GET"))
-        .and(path(p))
-        .respond_with(ResponseTemplate::new(200).set_body_json(body))
-        .mount(server)
-        .await;
-}
-
-/// `/rate_limit` answering `status` — the endpoint a token check probes.
-async fn mount_rate_limit(server: &MockServer, status: u16, body: Value) {
-    Mock::given(method("GET"))
-        .and(path("/rate_limit"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(server)
-        .await;
-}
-
 /// Every per-repo endpoint one cycle touches, answering 200.
 async fn mount_full_repo(server: &MockServer, id: i64, name: &str) {
     mount_json(server, format!("/repos/{name}"), repo_json(id, name)).await;
@@ -268,13 +191,6 @@ async fn mount_full_repo(server: &MockServer, id: i64, name: &str) {
     .await;
     mount_json(server, format!("/repos/{name}/releases"), json!([])).await;
     mount_json(server, format!("/repos/{name}/stargazers"), json!([])).await;
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -1217,23 +1133,16 @@ async fn replacing_the_token_without_csrf_is_rejected() {
 // POST /settings/schedule
 // ---------------------------------------------------------------------------
 
-/// The same harness with the schedule claimed by the environment.
 async fn harness_with_cron(cron: &str) -> Harness {
     let mut h = harness().await;
     // `cfg` is not mutable through the `Arc`, so rebuild the state around a
     // config that carries the expression.
-    let mut cfg = h.state.cfg.clone();
-    cfg.cron_schedule = Some(cron.to_owned());
-    let base: Url = h.server.uri().parse().unwrap();
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    ));
-    h.app = router(Arc::clone(&state));
-    h.state = state;
+    let cfg = Config {
+        cron_schedule: Some(cron.to_owned()),
+        ..h.state.cfg.clone()
+    };
+    h.state = state_with(cfg, Some("t"), TokenSource::Env);
+    h.app = router(Arc::clone(&h.state));
     h
 }
 
