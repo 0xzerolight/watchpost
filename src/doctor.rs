@@ -3,7 +3,7 @@
 //!
 //! Probing and rendering are split so the report can be tested without a
 //! process exit or a captured stdout: [`probe_db`] and
-//! [`crate::gh_client::GhClient::rate_limit`] gather, [`doctor_report`]
+//! [`crate::gh_client::GhClient::check_token`] gather, [`doctor_report`]
 //! renders and decides pass/fail, and [`run_doctor`] is the thin wiring that
 //! prints and maps the verdict onto an exit code.
 
@@ -88,10 +88,13 @@ pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
 
 /// Render the report and decide the verdict. `true` means everything the
 /// doctor checked is healthy.
+///
+/// `gh` is `None` without a token, and otherwise what
+/// [`GhClient::check_token`] found.
 pub fn doctor_report(
     cfg: &Config,
     db: &Result<DbProbe, DbError>,
-    gh: &Option<Result<RateLimitInfo, GhError>>,
+    gh: &Option<Result<Option<RateLimitInfo>, GhError>>,
     token: Option<&str>,
     source: TokenSource,
     schedule: &Schedule,
@@ -173,15 +176,22 @@ pub fn doctor_report(
             );
             false
         }
-        Some(Ok(rl)) => {
-            out.push_str(&format!(
-                "  rate limit (core): {} of {} remaining, resets {}\n",
-                rl.remaining,
-                rl.limit,
-                format_reset(rl.reset, cfg.timezone)
-            ));
-            if rl.remaining == 0 {
-                out.push_str("  note: quota exhausted; collection will back off until reset.\n");
+        Some(Ok(budget)) => {
+            match budget {
+                Some(rl) => {
+                    out.push_str(&format!(
+                        "  rate limit (core): {} of {} remaining, resets {}\n",
+                        rl.remaining,
+                        rl.limit,
+                        format_reset(rl.reset, cfg.timezone)
+                    ));
+                    if rl.remaining == 0 {
+                        out.push_str(
+                            "  note: quota exhausted; collection will back off until reset.\n",
+                        );
+                    }
+                }
+                None => out.push_str("  rate limit: not enabled on this server\n"),
             }
             out.push_str(
                 "  token scopes are not readable over the API — if traffic calls 403, see the hint below.\n",
@@ -279,7 +289,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
 
     let gh_result = match token.as_deref() {
         Some(t) => Some(match GhClient::new(t, cfg.github_api_base.clone()) {
-            Ok(gh) => gh.rate_limit().await,
+            Ok(gh) => gh.check_token().await,
             Err(e) => Err(e),
         }),
         None => None,

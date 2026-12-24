@@ -139,13 +139,27 @@ impl GhClient {
         Ok(Self { client, base_url })
     }
 
-    /// Token reachability + budget check for `--doctor`. Not part of the
-    /// collector flow: `/rate_limit` itself does not consume quota, and the
-    /// collector already learns the budget from response headers.
-    pub async fn rate_limit(&self) -> Result<RateLimitInfo, GhError> {
-        let url = self.join("rate_limit")?;
-        let resp: RateLimitResponse = self.get_json(&url, None).await?;
-        Ok(resp.resources.core)
+    /// Whether GitHub accepts the token, and the budget it has: the probe
+    /// behind the setup page and `--doctor`. `Ok(None)` is a token that works
+    /// on a server with no rate limit to report.
+    ///
+    /// `/rate_limit` comes first because it consumes no quota. A GitHub
+    /// Enterprise Server with rate limiting off, its default, answers it with a
+    /// 404 for every token, good or bad, so there the authenticated `/user`
+    /// decides. Taking that 404 itself as success was rejected: a wrong API
+    /// base answers 404 too, and it does so for `/user` as well.
+    pub async fn check_token(&self) -> Result<Option<RateLimitInfo>, GhError> {
+        match self
+            .get_json::<RateLimitResponse>(&self.join("rate_limit")?, None)
+            .await
+        {
+            Ok(resp) => Ok(Some(resp.resources.core)),
+            Err(GhError::NotFound { .. }) => {
+                self.send(&self.join("user")?, None).await?;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn user_repos(&self) -> Result<Vec<GhRepo>, GhError> {

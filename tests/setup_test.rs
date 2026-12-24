@@ -17,7 +17,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt;
 use url::Url;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use chrono_tz::Tz;
@@ -328,6 +328,36 @@ async fn a_token_with_no_permissions_is_still_accepted() {
 
     assert_eq!(resp.headers()["hx-redirect"], "/settings#wp-repos");
     assert_eq!(h.stored_token().await.as_deref(), Some("ghp_scopeless"));
+}
+
+/// A GitHub Enterprise Server with rate limiting off answers `/rate_limit`
+/// with a 404 for every token, so there `/user` tells a good one from a bad
+/// one. A 404 from both is a wrong API base, which must not pass.
+#[tokio::test]
+async fn without_rate_limiting_the_user_endpoint_decides() {
+    for (status, accepted) in [(200, true), (401, false), (404, false)] {
+        let server =
+            mock_rate_limit(404, json!({"message": "Rate limiting is not enabled."})).await;
+        Mock::given(method("GET"))
+            .and(path("/user"))
+            .and(header("authorization", "Bearer ghp_ghes1234"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"login": "octo"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let h = unconfigured(server.uri().parse().unwrap());
+
+        let resp = h.post_form("/setup", "token=ghp_ghes1234").await;
+
+        assert_eq!(
+            resp.headers().contains_key("hx-redirect"),
+            accepted,
+            "{status}"
+        );
+        assert_eq!(h.state.gh().is_some(), accepted, "{status}");
+        assert_eq!(h.stored_token().await.is_some(), accepted, "{status}");
+        server.verify().await;
+    }
 }
 
 #[tokio::test]

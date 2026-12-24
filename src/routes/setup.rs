@@ -128,11 +128,10 @@ pub async fn setup_submit(State(state): State<Arc<AppState>>, body: String) -> R
 /// path: on a port with no login, whoever can reach it could otherwise swap
 /// the deployment's credential for their own until the next restart.
 ///
-/// `GET /rate_limit` is the probe. It is the one endpoint that proves the
-/// token authenticates without spending any of the budget it reports on, and
-/// it answers for a token with no repository permissions at all — which is the
-/// right outcome, since a missing permission costs one endpoint rather than
-/// the install.
+/// [`GhClient::check_token`] is the probe. It proves the token authenticates
+/// and passes one with no repository permissions at all — which is the right
+/// outcome, since a missing permission costs one endpoint rather than the
+/// install.
 pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
     if state.gh_slot().source == TokenSource::Env {
         return Err(TOKEN_FROM_ENVIRONMENT.to_owned());
@@ -146,7 +145,7 @@ pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
     let gh = GhClient::new(token, state.cfg.github_api_base.clone())
         .map_err(|_| "That token cannot be sent in an HTTP header.".to_owned())?;
 
-    match gh.rate_limit().await {
+    match gh.check_token().await {
         Ok(_) => {}
         Err(GhError::Status { status: 401, .. }) => {
             return Err(TOKEN_REJECTED.to_owned());

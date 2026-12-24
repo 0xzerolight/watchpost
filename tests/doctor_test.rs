@@ -104,7 +104,7 @@ async fn report_lists_schema_version_and_table_counts() {
     let probe = probe_db(&db, &cfg.db_path).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
-        .rate_limit()
+        .check_token()
         .await;
 
     let (report, ok) = doctor_report(
@@ -153,7 +153,7 @@ async fn report_never_prints_the_token() {
     let probe = probe_db(&db, &cfg.db_path).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
-        .rate_limit()
+        .check_token()
         .await;
     let (report, _) = doctor_report(
         &cfg,
@@ -181,7 +181,7 @@ async fn unauthorized_rate_limit_prints_the_scope_hint_and_fails() {
     let probe = probe_db(&db, &cfg.db_path).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
-        .rate_limit()
+        .check_token()
         .await;
     let (report, ok) = doctor_report(
         &cfg,
@@ -208,7 +208,7 @@ async fn forbidden_rate_limit_also_prints_the_scope_hint() {
     let probe = probe_db(&db, &cfg.db_path).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
-        .rate_limit()
+        .check_token()
         .await;
     let (report, ok) = doctor_report(
         &cfg,
@@ -222,6 +222,40 @@ async fn forbidden_rate_limit_also_prints_the_scope_hint() {
 
     assert!(!ok, "{report}");
     assert!(report.contains("Administration: read"), "{report}");
+}
+
+/// A GitHub Enterprise Server with rate limiting off has no budget to report.
+/// The token still works, so the install is healthy.
+#[tokio::test]
+async fn a_server_without_rate_limiting_passes() {
+    let server = mock_rate_limit(404, json!({"message": "Rate limiting is not enabled."})).await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"login": "octo"})))
+        .mount(&server)
+        .await;
+    let cfg = config_for(&server.uri());
+    let probe = probe_db(&seeded_db(), &cfg.db_path).await;
+    let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
+        .unwrap()
+        .check_token()
+        .await;
+
+    let (report, ok) = doctor_report(
+        &cfg,
+        &probe,
+        &Some(gh),
+        Some(SECRET_TOKEN),
+        TokenSource::Env,
+        &default_schedule().0,
+        default_schedule().1,
+    );
+
+    assert!(ok, "{report}");
+    assert!(
+        report.contains("rate limit: not enabled on this server"),
+        "{report}"
+    );
 }
 
 /// An install nobody has given a token to collects nothing, so the doctor has
