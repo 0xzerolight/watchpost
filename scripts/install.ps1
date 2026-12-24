@@ -6,6 +6,8 @@
 # A repo compromise or a MITM proxy means arbitrary code runs as you. To reduce
 # that trust, read this script first, or pin a release tag:
 #   $env:WATCHPOST_REF = 'v1.0.0'; irm https://raw.githubusercontent.com/0xzerolight/watchpost/v1.0.0/scripts/install.ps1 | iex
+# That pins the script and the compose file. It does not pin the image: the
+# compose file at every tag names the "latest" one.
 #
 # No token prompt: watchpost asks for one in the browser, so a personal access
 # token never has to pass through a terminal or a file.
@@ -105,7 +107,7 @@ try {
         Write-Host '  Most likely it is not publicly accessible, or ghcr.io is unreachable.'
         Write-Host '  - Check your network and that https://ghcr.io responds.'
         Write-Host '  - Maintainers: confirm the GHCR package visibility is set to Public.'
-        Write-Host '  - Pin a known release: $env:WATCHPOST_REF = "<tag>" and re-run.'
+        Write-Host '  - WATCHPOST_REF does not help here: it pins the compose file, not the image.'
         exit 1
     }
 

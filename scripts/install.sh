@@ -9,9 +9,10 @@
 # code runs as you. To reduce that trust:
 #   1. Read this script before piping it to a shell, or download and run it.
 #   2. Pin a release tag instead of "main":
-#        WATCHPOST_REF=v1.0.0 curl -fsSL \
-#          https://raw.githubusercontent.com/0xzerolight/watchpost/v1.0.0/scripts/install.sh | bash
-#      WATCHPOST_REF also pins the compose file this script downloads.
+#        curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/v1.0.0/scripts/install.sh \
+#          | WATCHPOST_REF=v1.0.0 bash
+#      WATCHPOST_REF pins the compose file this script downloads. It does not
+#      pin the image: the compose file at every tag names the "latest" one.
 #
 # No token prompt: watchpost asks for one in the browser, so a personal access
 # token never has to pass through a terminal, a shell history or a file — and
@@ -19,8 +20,8 @@
 set -euo pipefail
 
 REPO="0xzerolight/watchpost"
-# Pin to a commit SHA or a release tag for a verifiable install. Defaults to
-# "main" (mutable) — see the supply-chain note above.
+# The commit SHA or release tag to fetch the compose file from. Defaults to
+# "main" (mutable), and does not pin the image — see the supply-chain note above.
 BRANCH="${WATCHPOST_REF:-main}"
 INSTALL_DIR="${WATCHPOST_DIR:-$HOME/watchpost}"
 # The port on *this machine*. Deliberately not WATCHPOST_PORT: that is the port
@@ -141,7 +142,7 @@ if ! docker compose pull; then
     echo "  Most likely it is not publicly accessible, or ghcr.io is unreachable."
     echo "  - Check your network and that https://ghcr.io responds."
     echo "  - Maintainers: confirm the GHCR package visibility is set to Public."
-    echo "  - Pin a known release instead of latest: WATCHPOST_REF=<tag> and re-run."
+    echo "  - WATCHPOST_REF does not help here: it pins the compose file, not the image."
     exit 1
 fi
 
