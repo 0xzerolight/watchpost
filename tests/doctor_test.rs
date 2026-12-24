@@ -101,7 +101,7 @@ async fn report_lists_schema_version_and_table_counts() {
     let db = seeded_db();
     seed_repo(&db, "octo/repo", true).await;
 
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
         .check_token()
@@ -150,7 +150,7 @@ async fn report_never_prints_the_token() {
     let cfg = config_for(&server.uri());
     let db = seeded_db();
 
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
         .check_token()
@@ -178,7 +178,7 @@ async fn unauthorized_rate_limit_prints_the_scope_hint_and_fails() {
     let cfg = config_for(&server.uri());
     let db = seeded_db();
 
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
         .check_token()
@@ -205,7 +205,7 @@ async fn forbidden_rate_limit_also_prints_the_scope_hint() {
     let cfg = config_for(&server.uri());
     let db = seeded_db();
 
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
         .check_token()
@@ -235,7 +235,7 @@ async fn a_server_without_rate_limiting_passes() {
         .mount(&server)
         .await;
     let cfg = config_for(&server.uri());
-    let probe = probe_db(&seeded_db(), &cfg.db_path).await;
+    let probe = probe_db(&seeded_db(), true).await;
     let gh = GhClient::new(SECRET_TOKEN, cfg.github_api_base.clone())
         .unwrap()
         .check_token()
@@ -267,7 +267,7 @@ async fn a_missing_token_fails_and_points_at_the_setup_page() {
     cfg.github_token = None;
     let db = seeded_db();
 
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
     let (report, ok) = doctor_report(
         &cfg,
         &probe,
@@ -297,7 +297,7 @@ async fn the_report_names_where_the_token_came_from() {
     let mut cfg = config_for("https://api.github.com/");
     cfg.github_token = None;
     let db = seeded_db();
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
 
     let (report, _) = doctor_report(
         &cfg,
@@ -310,6 +310,29 @@ async fn the_report_names_where_the_token_came_from() {
     );
     assert!(report.contains("…1234 from the database"), "{report}");
     assert!(!report.contains(SECRET_TOKEN), "{report}");
+}
+
+/// Opening the database creates it, so a mistyped path used to report
+/// "exists: yes" over zero rows and hide the one fact that explained them.
+#[tokio::test]
+async fn a_database_the_doctor_had_to_create_is_not_reported_as_found() {
+    let cfg = config_for("https://api.github.com/");
+    for (existed, expected) in [
+        (false, "exists: no (created now)  "),
+        (true, "exists: yes  "),
+    ] {
+        let probe = probe_db(&seeded_db(), existed).await;
+        let (report, _) = doctor_report(
+            &cfg,
+            &probe,
+            &None,
+            None,
+            TokenSource::Unset,
+            &default_schedule().0,
+            default_schedule().1,
+        );
+        assert!(report.contains(expected), "{report}");
+    }
 }
 
 #[tokio::test]
@@ -335,7 +358,7 @@ async fn unreachable_github_exits_nonzero() {
 async fn the_report_names_the_schedule_and_where_it_came_from() {
     let cfg = config_for("https://api.github.com");
     let db = seeded_db();
-    let probe = probe_db(&db, &cfg.db_path).await;
+    let probe = probe_db(&db, true).await;
 
     for (schedule, source, expected) in [
         (

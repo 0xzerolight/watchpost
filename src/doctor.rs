@@ -7,7 +7,6 @@
 //! renders and decides pass/fail, and [`run_doctor`] is the thin wiring that
 //! prints and maps the verdict onto an exit code.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use chrono_tz::Tz;
@@ -45,7 +44,10 @@ const SCOPE_HINT: &str = "  hint: watchpost needs a fine-grained PAT with Reposi
 /// What `--doctor` could learn about the database.
 #[derive(Debug, Clone)]
 pub struct DbProbe {
-    pub path_exists: bool,
+    /// Whether the file was there before this run opened it. Opening creates a
+    /// missing one, so a check made afterwards always says yes, and an empty
+    /// database at a mistyped path reads as a lost history.
+    pub path_existed: bool,
     pub writable: bool,
     pub user_version: i64,
     pub counts: Vec<(String, i64)>,
@@ -59,9 +61,9 @@ impl DbProbe {
 }
 
 /// Read schema version, per-table row counts, and the repo list from an
-/// already-open database.
-pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
-    let path_exists = path.exists();
+/// already-open database. `path_existed` is the caller's to observe, because
+/// it has to be read before the database is opened.
+pub async fn probe_db(db: &Db, path_existed: bool) -> Result<DbProbe, DbError> {
     db.call(move |conn| {
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // `is_readonly` covers an immutable/readonly-opened file; a data
@@ -76,7 +78,7 @@ pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
         }
         let repos = queries::known_repos(conn)?;
         Ok(DbProbe {
-            path_exists,
+            path_existed,
             writable,
             user_version,
             counts,
@@ -131,7 +133,11 @@ pub fn doctor_report(
             out.push_str(&format!("  path: {}\n", cfg.db_path.display()));
             out.push_str(&format!(
                 "  exists: {}  writable: {}\n",
-                yes_no(probe.path_exists),
+                if probe.path_existed {
+                    "yes"
+                } else {
+                    "no (created now)"
+                },
                 yes_no(probe.writable)
             ));
             out.push_str(&format!("  user_version: {}\n", probe.user_version));
@@ -269,6 +275,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
     // a wizard-supplied token lives: a doctor run that only read the
     // environment would report "no token" on an install that has one and is
     // working.
+    let path_existed = cfg.db_path.exists();
     let (stored, stored_interval, db_probe) = match Db::open(&cfg.db_path) {
         Ok(db) => {
             let stored = db
@@ -279,7 +286,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
                 .call(|c| queries::get_setting(c, queries::SYNC_INTERVAL_KEY))
                 .await
                 .unwrap_or(None);
-            (stored, interval, probe_db(&db, &cfg.db_path).await)
+            (stored, interval, probe_db(&db, path_existed).await)
         }
         Err(e) => (None, None, Err(e)),
     };
