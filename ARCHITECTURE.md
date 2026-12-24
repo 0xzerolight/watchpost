@@ -19,7 +19,7 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 | Scheduler | tokio-cron-scheduler 0.15 |
 | CSS | Pico CSS 2.1.1 |
 | Fragments | htmx 2.0.11 |
-| Charts | Chart.js 4.6.4 |
+| Charts | Chart.js 4.6.3 |
 
 `assets/vendor/MANIFEST.txt` records each vendored file's version, sha256, source URL and license.
 

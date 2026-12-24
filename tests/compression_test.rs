@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use common::app;
 
 /// The largest thing watchpost serves, and the reason this layer exists.
-const CHART_JS: &str = "/assets/chart-4.6.4.umd.js";
+const CHART_JS: &str = "/assets/chart-4.6.3.umd.js";
 
 /// `GET uri`, optionally announcing an encoding the client accepts.
 async fn get(uri: &str, accept_encoding: Option<&str>) -> axum::response::Response {
