@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
 ### Added
 
 - **GitHub releases mark themselves on the charts and in the events list.** Releases are the most
@@ -1214,6 +1216,7 @@ never tagged.
 - `compose.yml` publishes to `127.0.0.1:8080` rather than every interface, so the default deployment
   is not reachable from the network.
 
+[1.6.0]: https://github.com/0xzerolight/watchpost/releases/tag/v1.6.0
 [1.5.0]: https://github.com/0xzerolight/watchpost/releases/tag/v1.5.0
 [1.4.0]: https://github.com/0xzerolight/watchpost/releases/tag/v1.4.0
 [1.3.0]: https://github.com/0xzerolight/watchpost/releases/tag/v1.3.0
