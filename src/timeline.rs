@@ -74,9 +74,10 @@ fn title(release: &Release) -> String {
 }
 
 /// Whether the user's `event` is this release, logged by hand: a release event
-/// within a day of it that names the tag or links to the release.
+/// that links to it, whatever its day, or names the tag within a day of it.
 ///
-/// The day either side counts because the two dates come off different clocks:
+/// The link is exact, so the day adds nothing to it. For a tag, the day either
+/// side counts because the two dates come off different clocks:
 /// a release carries its UTC day, and the add form offers the reader's own. An
 /// evening release in the Americas was logged a day early and listed twice.
 ///
@@ -88,9 +89,8 @@ fn logs(event: &Event, release: &Release) -> bool {
         kind.eq_ignore_ascii_case(RELEASE) || kind.eq_ignore_ascii_case(PRE_RELEASE)
     });
     is_release
-        && within_a_day(&event.date, &release.date)
-        && (names_tag(&event.title, &release.tag)
-            || (event.url.is_some() && event.url == release.url))
+        && ((event.url.is_some() && event.url == release.url)
+            || (within_a_day(&event.date, &release.date) && names_tag(&event.title, &release.tag)))
 }
 
 fn within_a_day(a: &str, b: &str) -> bool {
@@ -184,9 +184,11 @@ mod tests {
             let typed = event(1, "2026-08-03", title, Some("Release"));
             assert_eq!(titles(&merge(1, vec![typed], &shipped)), [title]);
         }
-        let mut linked = event(1, "2026-08-03", "The big one", Some("release"));
-        linked.url = shipped[0].url.clone();
-        assert_eq!(titles(&merge(1, vec![linked], &shipped)), ["The big one"]);
+        for date in ["2026-08-03", "2026-08-20"] {
+            let mut linked = event(1, date, "The big one", Some("pre-release"));
+            linked.url = shipped[0].url.clone();
+            assert_eq!(titles(&merge(1, vec![linked], &shipped)), ["The big one"]);
+        }
     }
 
     #[test]
@@ -212,6 +214,10 @@ mod tests {
             let merged = merge(1, vec![event(1, date, title, kind)], &shipped);
             assert_eq!(merged.len(), 2, "{title:?} on {date} hid the release");
         }
+        // Nor is a post that links to it.
+        let mut post = event(1, "2026-08-01", "Big news", Some("reddit"));
+        post.url = shipped[0].url.clone();
+        assert_eq!(merge(1, vec![post], &shipped).len(), 2);
     }
 
     #[test]

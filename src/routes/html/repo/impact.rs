@@ -174,6 +174,8 @@ pub(super) fn impact_line(impact: &EventImpact) -> Html {
 mod tests {
     use super::super::testing::{dated, from_github};
     use super::*;
+    use crate::timeline::merge;
+    use crate::types::Release;
 
     /// Sep 1 to Sep `len`; the last day is "today".
     fn september(len: u32) -> Vec<String> {
@@ -217,6 +219,41 @@ mod tests {
         assert_eq!(impact.stars_after, Some(4));
         assert_eq!(impact.after_days, 7);
         assert_eq!(impact.overlaps, None);
+    }
+
+    /// v1.2.0 came out at 23:30 UTC on Sep 9 and was logged at once in Tokyo,
+    /// where it was Sep 10 already.
+    #[test]
+    fn a_release_logged_on_the_readers_own_day_does_not_overlap_itself() {
+        let mut release = Release {
+            id: 7,
+            tag: "v1.2.0".into(),
+            name: None,
+            url: Some("https://github.com/o/r/releases/tag/v1.2.0".into()),
+            date: "2026-09-09".into(),
+            prerelease: false,
+        };
+        let mut typed = dated(1, "2026-09-10");
+        typed.kind = Some("release".into());
+        typed.title = "Released v1.2.0".into();
+        typed.url = release.url.clone();
+        let labels = september(20);
+        let views = views_on(20, &[(4, 10), (7, 20), (10, 30), (12, 50)]);
+        let series = ImpactSeries {
+            labels: &labels,
+            views: &views,
+            stars: &[],
+        };
+        let overlaps = |release: &Release| {
+            let events = merge(1, vec![typed.clone()], std::slice::from_ref(release));
+            let impact = event_impact(series, &typed, &events).expect("both windows observed");
+            (events.len(), impact.overlaps)
+        };
+        assert_eq!(overlaps(&release), (1, None));
+        // Another release in the same week still counts.
+        release.tag = "v1.1.9".into();
+        release.url = None;
+        assert_eq!(overlaps(&release), (2, Some(Overlap::Release)));
     }
 
     #[test]
