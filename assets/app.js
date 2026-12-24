@@ -100,9 +100,10 @@
    * Scriptable backgroundColor for bars. Slightly translucent at rest so the
    * hover state has somewhere to go, and fainter for a bucket only partly
    * observed (`chart.$wp.partial`, from `bucketCoverage`), so a three-day week
-   * beside seven-day ones reads as incomplete rather than as a slump. Read off
-   * borderColor at draw time for the reason `areaGradient` is: `applyTheme`
-   * rewrites borderColor, and the next resolve follows it.
+   * beside seven-day ones, or today beside whole days, reads as incomplete
+   * rather than as a slump. Read off borderColor at draw time for the reason
+   * `areaGradient` is: `applyTheme` rewrites borderColor, and the next resolve
+   * follows it.
    */
   function barFill(context) {
     var chart = context.chart;
@@ -418,7 +419,8 @@
   /*
    * How many days a bucket spans on the calendar: 7 for a week, the month's
    * own length for a month, and null at day zoom, where a bucket is one day
-   * and cannot be partly observed.
+   * and has no days to miss. Today's is unfinished all the same, which is
+   * `bucketCoverage`'s to say.
    */
   function calendarSpan(key, kind) {
     if (kind === "week") {
@@ -1042,7 +1044,7 @@
     title.className = "wp-tip-title";
     // The bucket heading the period change rewrites, read off the chart, not
     // a captured array. It carries the "N of 7 days observed" note for a
-    // partly observed bucket (`bucketCoverage`).
+    // partly observed bucket, or today's "still counting" (`bucketCoverage`).
     title.textContent = chart.$wp.titles[index] || "";
     tip.appendChild(title);
 
@@ -1355,7 +1357,9 @@
    * max series is the one counted; a 'last' series is a carried level, whole
    * on any day it has. A bucket that observed nothing is left alone, because
    * its rows already read "not observed" and "0 of 7 days" would say it twice.
-   * Day zoom has no spans, so nothing there changes.
+   * Day zoom has no spans, so only its last bucket can be partial: that is
+   * today, the UTC day the server ends every series on, and GitHub is still
+   * counting it. It says "still counting" rather than a number of days.
    *
    * The first bucket can also be short because the period starts inside it.
    * Its other days were observed and are simply not on screen, so its heading
@@ -1370,15 +1374,21 @@
       }
     });
     var seen = counted ? view.observed[counted.source] : null;
+    var today = view.kind === "day" ? view.titles.length - 1 : -1;
     var partial = view.titles.map(function (_title, i) {
       var span = view.spans[i];
-      return !!(seen && span && seen[i] > 0 && seen[i] < span);
+      return !!(
+        seen && seen[i] > 0 && (i === today || (span && seen[i] < span))
+      );
     });
     return {
       partial: partial,
       titles: view.titles.map(function (title, i) {
         if (!partial[i]) {
           return title;
+        }
+        if (i === today) {
+          return title + " · still counting";
         }
         var of = " of " + view.spans[i];
         if (i > 0 || !view.cutTo) {

@@ -347,6 +347,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // A null is a day watchpost did not observe, and the tooltip is where
         // that stops looking like a zero.
         "not observed",
+        // Today's bar is still being counted. Lose the note and it is drawn
+        // and titled like a finished day, which reads as a drop.
+        " · still counting",
         // The KPI tiles carry no inline handlers; this delegated pair is the
         // only thing that makes a tile swap the hero panel.
         "data-kpi-tile",
