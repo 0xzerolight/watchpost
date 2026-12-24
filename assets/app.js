@@ -2764,9 +2764,11 @@
    * still classless `tr#event-row-7` at `afterSwap`, so a `tr.wp-edit-row`
    * selector would find nothing there.
    *
-   * Nothing here runs unless focus was actually lost, and an edit row is
-   * preferred over the recorded id: when Edit brings one, the caret belongs in
-   * its date field rather than back on the button it has just replaced.
+   * Nothing here runs unless focus was lost or is still on the button that was
+   * pressed. A refused form comes first: the caret belongs in the first field
+   * with a message under it. Then an edit row is preferred over the recorded
+   * id: when Edit brings one, the caret belongs in its date field rather than
+   * back on the button it has just replaced.
    */
   document.addEventListener("htmx:afterSettle", function (evt) {
     // Same guard as the recorder, for the same reason from the other side. A
@@ -2780,14 +2782,26 @@
     // Consumed either way: the request that recorded it is the one settling
     // here, so a later reader-started swap must not inherit a stale id.
     pendingFocusId = null;
+    var active = document.activeElement;
+    var lost = !active || active === document.body;
+
+    // htmx puts focus back on a pressed button it can still find, so a button
+    // is as good as lost here. A field is not: that is where the reader was.
+    var invalid = evt.target.querySelector('[aria-invalid="true"]');
+    if (
+      invalid &&
+      (lost || (active.id === id && active.matches("button")))
+    ) {
+      invalid.focus();
+      return;
+    }
 
     // Anything other than `<body>` means focus is already somewhere deliberate:
     // htmx restored it — caret position and all, which is how a rejected save
     // leaves the reader in the field they were correcting — or the reader moved
     // on while the request was in flight. Stealing it back would interrupt
     // someone typing.
-    var active = document.activeElement;
-    if (active && active !== document.body) {
+    if (!lost) {
       return;
     }
     var field = editRowField(evt.target);
@@ -2798,7 +2812,11 @@
     if (!id) {
       return;
     }
-    var elt = document.getElementById(id);
+    // Cancel leaves with its edit row; the row that comes back has the Edit
+    // button that opened it.
+    var elt = document.getElementById(
+      id.replace(/^event-cancel-/, "event-edit-"),
+    );
     if (elt && typeof elt.focus === "function") {
       elt.focus();
       // Whether the focus landed is the test, not whether the element exists: a

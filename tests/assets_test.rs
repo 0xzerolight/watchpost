@@ -286,6 +286,8 @@ async fn app_js_defines_the_watchpost_namespace() {
         // The general fallback before it: the nearest container that takes
         // parked focus, which is how a sync status keeps the keyboard.
         r#"[tabindex="-1"]:not(#main)"#,
+        // A refused form puts the caret in the first field that is wrong.
+        r#"querySelector('[aria-invalid="true"]')"#,
         // The one announcer for swapped confirmations. Lose the hook and
         // "Event added." and the sync outcome go back to being heard by some
         // screenreaders and not others.
