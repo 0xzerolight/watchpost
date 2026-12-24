@@ -1315,6 +1315,11 @@
    * on any day it has. A bucket that observed nothing is left alone, because
    * its rows already read "not observed" and "0 of 7 days" would say it twice.
    * Day zoom has no spans, so nothing there changes.
+   *
+   * The first bucket can also be short because the period starts inside it.
+   * Its other days were observed and are simply not on screen, so its heading
+   * says "4 of 7 days in this period" and keeps "observed" for a real gap
+   * among those four. It fades all the same: its bar sums four days.
    */
   function bucketCoverage(spec, view) {
     var counted = null;
@@ -1331,9 +1336,17 @@
     return {
       partial: partial,
       titles: view.titles.map(function (title, i) {
-        return partial[i]
-          ? title + " · " + seen[i] + " of " + view.spans[i] + " days observed"
-          : title;
+        if (!partial[i]) {
+          return title;
+        }
+        var of = " of " + view.spans[i];
+        if (i > 0 || !view.cutTo) {
+          return title + " · " + seen[i] + of + " days observed";
+        }
+        return (
+          title + " · " + view.cutTo + of + " days in this period" +
+          (seen[i] < view.cutTo ? ", " + seen[i] + " observed" : "")
+        );
       }),
     };
   }
@@ -1809,18 +1822,25 @@
    * Everything the charts plot at the trailing `days` of `payload`, and
    * nothing about the charts themselves.
    *
-   * Returns `{keys, titles, bucketOf, kind, spans, uniquesLabel, values,
-   * observed}` — axis labels, tooltip headings, the marker plugin's date →
-   * column map, the bucket width the window came out at, each bucket's
-   * calendar length (null at day zoom), the name the uniques series goes by
-   * at that width, one rolled-up array per series named in `CHART_SPECS`, and
-   * per series how many days of each bucket it observed.
+   * Returns `{keys, titles, bucketOf, kind, spans, cutTo, uniquesLabel,
+   * values, observed}` — axis labels, tooltip headings, the marker plugin's
+   * date → column map, the bucket width the window came out at, each bucket's
+   * calendar length (null at day zoom), how many days the first bucket keeps
+   * when the period starts inside it (0 when it does not), the name the
+   * uniques series goes by at that width, one rolled-up array per series named
+   * in `CHART_SPECS`, and per series how many days of each bucket it observed.
    */
   function computeView(payload, days) {
     var labels = tail(payload.labels, days);
     var source = payload.series || {};
     var kind = getBucketKind(labels);
     var buckets = bucketize(labels, kind);
+
+    // The payload's last day before the window: in the first bucket, it means
+    // the period cut that bucket short.
+    var before = payload.labels[payload.labels.length - labels.length - 1];
+    var isCut =
+      before !== undefined && bucketKeyFor(before, kind) === buckets[0].key;
 
     // date → column, for the marker plugin. Built from the same buckets the
     // values were aggregated over, so a marker cannot drift from its data.
@@ -1857,6 +1877,7 @@
       spans: buckets.map(function (b) {
         return calendarSpan(b.key, kind);
       }),
+      cutTo: isCut ? buckets[0].dayIdxs.length : 0,
       // At day zoom the uniques point is that day's unique count; wider
       // buckets cannot sum it (see `agg`), so the label says what the number
       // really is.
