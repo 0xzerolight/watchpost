@@ -158,11 +158,10 @@ fn load(conn: &Connection, repo_id: i64, selected: i64) -> Result<Option<PageDat
         // figure the charts do not plot: see `KpiData::of`.
         kpis: KpiData::of(&payload.series, &downloads_gained),
         payload,
-        // 0 is `popular_items`' "all time" — these tables ignore the charts'
-        // period, and the repo's first *chartable* observation is not
-        // necessarily its first referrer row anyway.
-        referrers: queries::popular_items(conn, repo_id, PopularKind::Referrers, 0)?,
-        paths: queries::popular_items(conn, repo_id, PopularKind::Paths, 0)?,
+        // All-time whatever `selected` is: these tables ignore the charts'
+        // period.
+        referrers: queries::popular_items(conn, repo_id, PopularKind::Referrers)?,
+        paths: queries::popular_items(conn, repo_id, PopularKind::Paths)?,
         events: queries::events_for_repo(conn, repo_id, None)?,
         kinds: queries::event_kinds(conn, repo_id)?,
         // The switcher's list, from the dashboard's own query so the two

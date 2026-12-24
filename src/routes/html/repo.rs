@@ -179,10 +179,10 @@ pub struct KpiData {
 
 impl KpiData {
     /// `downloads_gained` is [`crate::db::queries::dense_downloads_gained`]
-    /// over the same window as `series`. The downloads badge measures it
-    /// rather than `downloads_total`, which follows GitHub's own sum and drops
-    /// when a release leaves the repo; growth across that drop read as minus
-    /// every download the release ever had.
+    /// over the same window as `series`: each day's own gain, so the downloads
+    /// badge is its sum. Not the growth of `downloads_total`, which follows
+    /// GitHub's own sum and drops when a release leaves the repo; growth across
+    /// that drop read as minus every download the release ever had.
     pub fn of(series: &ChartSeries, downloads_gained: &[Option<i64>]) -> KpiData {
         KpiData {
             // Levels stand at the newest reading; growth of a carried-forward
@@ -194,7 +194,7 @@ impl KpiData {
             views: per_period(&series.views_count, sum_observed),
             clones: per_period(&series.clones_count, sum_observed),
             downloads_level: last_observed(&series.downloads_total),
-            downloads_delta: per_period(downloads_gained, growth),
+            downloads_delta: per_period(downloads_gained, sum_observed),
             pulls_level: last_observed(&series.pulls_total),
             pulls_delta: per_period(&series.pulls_total, growth),
         }
