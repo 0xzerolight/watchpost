@@ -1059,10 +1059,13 @@ pub fn dense_downloads_total(
 ///   until midnight, and treating that as a baseline lost a new release's
 ///   whole first day, usually its biggest. With no previous reading (the
 ///   repo's first) only an asset uploaded that same day counts.
-/// - **The same asset adds what it gained since its previous reading**,
-///   clamped at zero: GitHub's counter never falls, so a fall is an asset
-///   deleted and uploaded again under the same name before watchpost knew
-///   upload times.
+/// - **The same asset adds what it gained since its previous reading**: the
+///   newest earlier one under its name whose upload time matches, or is not
+///   known on either side. A name alone is not an asset: delete `latest.apk`
+///   at 100 and rename `app-2.apk`, at 300, to `latest.apk`, and matching by
+///   name reported 200 downloads nobody made. Clamped at zero: GitHub's
+///   counter never falls, so a fall is an asset deleted and uploaded again
+///   under the same name before watchpost knew upload times.
 /// - **Anything else adds nothing.** An older asset's first reading is a
 ///   baseline: the first sync of a repo with years of releases is not a day
 ///   of downloads. A renamed asset lands here too, because GitHub keeps its
@@ -1088,6 +1091,13 @@ pub fn dense_downloads_total(
 /// a reading day after its upload, such as a draft the token cannot see that
 /// is published later, still counts its first reading as a baseline.
 ///
+/// One over-count is known and accepted. An asset renamed away and later back
+/// is measured from its last reading under the first name, so what it gained
+/// under the second is counted there and again on its return: `x` at 100, `y`
+/// at 100 then 150, `x` at 160 adds 110 for 60 downloads. Matching readings by
+/// upload time across names would mix up assets uploaded in the same second,
+/// which one CI upload does to a whole release.
+///
 /// `rows` must reach back past `?1` to each repo's previous reading day, or the
 /// window's first day would read as every asset's first and its whole level as
 /// a gain. It need not reach further. An asset missing from that one reading
@@ -1103,11 +1113,12 @@ fn asset_gains_cte(rows: &'static str) -> String {
         "seen AS (
              SELECT a.repo_id, a.date, a.release_tag, a.asset_name,
                     a.download_count AS v, a.created_at,
-                    LAG(a.download_count) OVER (
-                        PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date
-                    ) AS prev,
+                    CASE WHEN COALESCE(a.created_at = LAG(a.created_at) OVER w, 1)
+                         THEN LAG(a.download_count) OVER w END AS prev,
                     MIN(a.date) OVER (PARTITION BY a.repo_id, a.created_at) AS first_seen
              FROM {rows}
+             WINDOW w AS (
+                 PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date)
          ),
          readings AS (
              SELECT repo_id, date, v, created_at, first_seen,
@@ -1115,6 +1126,7 @@ fn asset_gains_cte(rows: &'static str) -> String {
                         SELECT p.download_count FROM release_assets p
                         WHERE p.repo_id = seen.repo_id AND p.release_tag = seen.release_tag
                           AND p.asset_name = seen.asset_name AND p.date < seen.date
+                          AND COALESCE(p.created_at = seen.created_at, 1)
                         ORDER BY p.date DESC LIMIT 1
                     )) AS prev
              FROM seen
@@ -3013,6 +3025,50 @@ mod tests {
         seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", 6, Some(&new));
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         assert_eq!(values(&rows), vec![None, Some(0), Some(3), Some(3), None]);
+    }
+
+    #[test]
+    fn an_asset_renamed_onto_another_assets_old_name_gains_nothing() {
+        // `latest.apk` is deleted and `app-2.apk` renamed to take its name.
+        // Nobody downloaded anything, so 300 is not "200 more than 100".
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        let one = at(&days_ago(30), "10:00");
+        let two = at(&days_ago(20), "10:00");
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "latest.apk", 100, Some(&one));
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "app-2.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(2), "v1", "latest.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "latest.apk", 305, Some(&two));
+
+        let rows = dense_downloads_gained(&c, 1, 5).unwrap();
+        assert_eq!(values(&rows), vec![Some(0), None, Some(0), Some(5), None]);
+        // The feed reads only from the reading before its window, so a short
+        // one finds the other asset's row by the seek rather than the `LAG`.
+        for days in [7, 3, 2] {
+            let feed = recent_changes(&c, days, 20).unwrap();
+            assert!(deltas_on(&feed, &days_ago(2)).is_empty(), "{feed:?}");
+            assert_eq!(
+                deltas_on(&feed, &days_ago(1)),
+                vec![(ChangeMetric::Downloads, 5)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_seek_past_the_window_ignores_another_assets_reading_too() {
+        // `latest.apk` belonged to the first asset at -6, is absent from the
+        // last reading before the window, and comes back as the second one.
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        let one = at(&days_ago(30), "10:00");
+        let two = at(&days_ago(20), "10:00");
+        seed_uploaded_asset(&c, &days_ago(6), "v1", "latest.apk", 100, Some(&one));
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "app-2.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "latest.apk", 300, Some(&two));
+
+        assert!(recent_changes(&c, 3, 20).unwrap().is_empty());
+        let gained = dense_downloads_gained(&c, 1, 3).unwrap();
+        assert_eq!(values(&gained), vec![None, Some(0), None]);
     }
 
     #[test]

@@ -74,7 +74,11 @@ The schema is deliberately opinionated about what a missing number means:
   that leaves lowers the total without counting as negative downloads. A period's growth is the sum
   of its days' gains, and unknown when nothing was read in it. An asset uploaded since the
   repo's previous reading day adds its whole count, because it started from zero; any other first
-  reading is a baseline. `release_assets.created_at` is GitHub's upload time, which a rename keeps
+  reading is a baseline. An asset's previous reading is the newest one under its name with the same
+  upload time, so an asset renamed onto a name another one had is not measured against it. One
+  over-count is accepted: an asset renamed away and back is measured from its last reading under
+  the first name, so what it gained under the second counts twice.
+  `release_assets.created_at` is GitHub's upload time, which a rename keeps
   and a re-upload changes. It is NULL on rows written before schema v5 until a sync stamps the
   asset's time onto them.
 - Before any schema upgrade the database is copied through SQLite's backup API to
