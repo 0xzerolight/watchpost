@@ -1079,21 +1079,20 @@ fn asset_gains_cte(scope: &'static str) -> String {
     )
 }
 
-/// Release downloads gained, as a running level dense over the trailing `days`
-/// window ending today: what the downloads growth badges measure, by the same
-/// last-minus-first [`crate::series::growth`] as every other level. Each day
-/// adds what its assets gained, by [`asset_gains_cte`]'s arithmetic, which
-/// [`recent_changes`] shares.
+/// Release downloads gained on each day, dense over the trailing `days` window
+/// ending today: what the downloads growth badges add up. Each day is what its
+/// assets gained, by [`asset_gains_cte`]'s arithmetic, which [`recent_changes`]
+/// shares.
 ///
 /// Not [`dense_downloads_total`]'s movement: that total drops when a release
 /// leaves the repo, and growth measured across the drop read as minus every
 /// download the release ever had.
 ///
-/// The level starts on the first reading at what that day gained, which is 0
-/// unless an asset was uploaded that day, and carries across days with no
-/// reading. A day before the first reading is `None`, matching
-/// [`dense_downloads_total`]. `days == 0` is an empty range, matching
-/// [`dense_series`].
+/// Each day's own gain, not a running level. A level opens at what the first
+/// reading gained, and growth measured from there subtracted a first release's
+/// whole first day, which the feed did count. A day with no reading is `None`:
+/// what was gained on it is not known, and it is counted on the day of the next
+/// reading. `days == 0` is an empty range, matching [`dense_series`].
 pub fn dense_downloads_gained(
     conn: &Connection,
     repo_id: i64,
@@ -1104,42 +1103,25 @@ pub fn dense_downloads_gained(
     }
     let today = chrono::Utc::now().date_naive();
     let start = today - chrono::Duration::days(i64::from(days) - 1);
-    let start_str = start.to_string();
 
-    // Every reading day, oldest first, with what its assets gained. The level
-    // is a running sum, so the days before the window are walked too: the
-    // newest of them is the level the window opens on.
     let mut stmt = conn.prepare(&format!(
         "WITH {}
          SELECT date, SUM(gained) FROM asset_gains
-         GROUP BY date
-         ORDER BY date",
+         WHERE date >= ?2
+         GROUP BY date",
         asset_gains_cte("repo_id = ?1")
     ))?;
-    let days_gained = stmt.query_map(params![repo_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })?;
-
-    let mut carried = None;
-    let mut observed = std::collections::HashMap::new();
-    let mut level = 0;
-    for day in days_gained {
-        let (date, gained) = day?;
-        level += gained;
-        if date < start_str {
-            carried = Some(level);
-        } else {
-            observed.insert(date, level);
-        }
-    }
+    let observed: std::collections::HashMap<String, i64> = stmt
+        .query_map(params![repo_id, start.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
 
     let mut out = Vec::with_capacity(days as usize);
     for offset in 0..i64::from(days) {
         let date = (start + chrono::Duration::days(offset)).to_string();
-        if let Some(level) = observed.get(&date) {
-            carried = Some(*level);
-        }
-        out.push((date, carried));
+        let gained = observed.get(&date).copied();
+        out.push((date, gained));
     }
     Ok(out)
 }
@@ -2872,10 +2854,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         // -3d: the first reading is the baseline, not growth. -2d: a.bin +2,
         // b.bin's first reading adds nothing. -1d: +3 and +4.
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(2), Some(9), Some(9)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(2), Some(7), None]);
     }
 
     #[test]
@@ -2888,10 +2867,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         // The total falls by 995 at -1d, but nobody un-downloaded anything:
         // the five new downloads are the growth.
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(0), Some(5), Some(5)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), None, Some(5), None]);
     }
 
     #[test]
@@ -2902,10 +2878,7 @@ mod tests {
         seed_release_asset(&c, &days_ago(2), "v1", "app-1.0.0.apk", 16);
         seed_release_asset(&c, &days_ago(1), "v1", "app-1.0.0.apk", 18);
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(0), Some(2), Some(2)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(0), Some(2), None]);
     }
 
     #[test]
@@ -2924,7 +2897,7 @@ mod tests {
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
         assert_eq!(
             values(&rows),
-            vec![Some(0), Some(16), Some(16), Some(18), Some(18)]
+            vec![Some(0), Some(16), Some(0), Some(2), None]
         );
     }
 
@@ -2940,10 +2913,7 @@ mod tests {
         seed_uploaded_asset(&c, &days_ago(2), "v1", "app.bin", 3, Some(&new));
         seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", 6, Some(&new));
         let rows = dense_downloads_gained(&c, 1, 5).unwrap();
-        assert_eq!(
-            values(&rows),
-            vec![None, Some(0), Some(3), Some(6), Some(6)]
-        );
+        assert_eq!(values(&rows), vec![None, Some(0), Some(3), Some(3), None]);
     }
 
     #[test]
@@ -2957,18 +2927,19 @@ mod tests {
         seed_uploaded_asset(&c, &day, "v1", "old.bin", 400, Some(&old));
         seed_uploaded_asset(&c, &day, "v2", "new.bin", 3, Some(&at(&day, "08:00")));
         let rows = dense_downloads_gained(&c, 1, 3).unwrap();
-        assert_eq!(values(&rows), vec![None, Some(3), Some(3)]);
+        assert_eq!(values(&rows), vec![None, Some(3), None]);
     }
 
     #[test]
-    fn downloads_gained_opens_the_window_on_the_level_before_it() {
+    fn downloads_gained_reads_the_windows_first_gain_against_the_reading_before_it() {
         let c = test_conn();
         seed_repo(&c, 1);
         seed_release_asset(&c, &days_ago(9), "v1", "a.bin", 10);
         seed_release_asset(&c, &days_ago(6), "v1", "a.bin", 14);
         seed_release_asset(&c, &days_ago(1), "v1", "a.bin", 20);
         let rows = dense_downloads_gained(&c, 1, 3).unwrap();
-        assert_eq!(values(&rows), vec![Some(4), Some(10), Some(10)]);
+        // Six since the reading four days before the window opened, not 20.
+        assert_eq!(values(&rows), vec![None, Some(6), None]);
         assert!(dense_downloads_gained(&c, 1, 0).unwrap().is_empty());
     }
 
@@ -3513,9 +3484,9 @@ mod tests {
 
     #[test]
     fn the_feed_and_the_growth_badges_count_the_same_downloads() {
-        // One arithmetic, two surfaces: every day's feed delta is the step in
-        // the badges' running level, whatever the assets did that day — grew,
-        // fell after a re-upload, left, or first appeared.
+        // One arithmetic, two surfaces: every day's feed delta is the gain the
+        // badges add up, whatever the assets did that day — grew, fell after a
+        // re-upload, left, or first appeared.
         let c = test_conn();
         seed_tracked_repo(&c, 1);
         let rows = [
@@ -3534,18 +3505,23 @@ mod tests {
         }
 
         let feed = recent_changes(&c, 7, 20).unwrap();
-        let level = dense_downloads_gained(&c, 1, 7).unwrap();
-        for pair in level.windows(2) {
-            let ((_, before), (date, after)) = (&pair[0], &pair[1]);
-            let step = after.unwrap_or(0) - before.unwrap_or(0);
+        let gained = dense_downloads_gained(&c, 1, 7).unwrap();
+        for (date, gain) in &gained {
             let delta = deltas_on(&feed, date)
                 .iter()
                 .find(|(m, _)| *m == ChangeMetric::Downloads)
                 .map_or(0, |(_, d)| *d);
-            assert_eq!(delta, step, "on {date}: feed {feed:?}, level {level:?}");
+            assert_eq!(delta, gain.unwrap_or(0), "on {date}: feed {feed:?}");
         }
-        // And the arithmetic is not vacuous: +4, +0 (fall), +5 and +6, +8, +1.
-        assert_eq!(values(&level)[6], Some(24));
+        // And the arithmetic is not vacuous. -4 is a fall plus a baseline.
+        assert_eq!(
+            values(&gained),
+            [0, 4, 0, 11, 8, 1]
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -508,6 +508,41 @@ async fn a_new_release_moves_the_growth_badge_by_its_first_days_downloads() {
     );
 }
 
+/// A repo's very first release: there is no earlier reading for the badge to
+/// measure from, and the feed counts the whole first day, so the badge must.
+#[tokio::test]
+async fn a_repos_first_release_shows_its_first_days_downloads_as_growth() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let uploaded = Some(format!("{}T09:00:00Z", days_ago(1)));
+    h.seed_uploaded_asset(ID_A, days_ago(1), "v1.0.0", "app.bin", 500, uploaded)
+        .await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    assert!(
+        body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+500</span>"#),
+        "{body}"
+    );
+}
+
+/// Nobody read the releases during the week, so how many downloads it gained
+/// is unknown. The month that does hold readings still has its figure.
+#[tokio::test]
+async fn a_window_with_no_release_reading_claims_no_download_growth() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_asset(ID_A, days_ago(20), "v1", "app.bin", 10).await;
+    h.seed_asset(ID_A, days_ago(12), "v1", "app.bin", 14).await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    assert!(
+        body.contains(
+            r#"<span data-period-value="7" class="wp-delta wp-muted">—</span><span data-period-value="30" hidden class="wp-delta wp-delta-up">+4</span>"#
+        ),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn pulls_total_carries_forward() {
     let h = harness();
