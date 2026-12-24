@@ -57,7 +57,11 @@ fi
 # entries that are wrong are touched, and -h keeps a symlink from redirecting
 # the chown outside the volume.
 mkdir -p "$DATA_DIR"
-find "$DATA_DIR" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} +
+# An entry that cannot be read or changed (a read-only mount, a root-squashed
+# share) only warns: a database that is really unwritable fails in the binary
+# with its own error, and anything else under data/ is not ours to insist on.
+find "$DATA_DIR" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} + ||
+    echo "WARNING: could not fix the ownership of everything in $DATA_DIR" >&2
 
 # A relocated database may sit in a directory shared with other things, so only
 # that directory and the database's own files change hands, never the rest.
