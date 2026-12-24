@@ -31,8 +31,14 @@ main() {
         exit 1
     fi
     unset WATCHPOST_VERSION
-    if [ -n "$pinned" ] && [ "$pinned" != "latest" ] && grep -q 'WATCHPOST_VERSION' docker-compose.yml; then
-        echo "[!] The image is pinned to $pinned. To move on, change or remove WATCHPOST_VERSION in $INSTALL_DIR/.env and re-run."
+    if [ -n "$pinned" ] && [ "$pinned" != "latest" ]; then
+        # The compose files up to v1.5.0 name the "latest" image outright, and
+        # this script does not replace the file.
+        if grep -q 'WATCHPOST_VERSION' docker-compose.yml; then
+            echo "[!] The image is pinned to $pinned. To move on, change or remove WATCHPOST_VERSION in $INSTALL_DIR/.env and re-run."
+        else
+            echo "[!] docker-compose.yml does not read WATCHPOST_VERSION: the $pinned in $INSTALL_DIR/.env has no effect. Re-run the installer once to make it count."
+        fi
     fi
     echo "[+] Pulling the image..."
     docker compose pull
