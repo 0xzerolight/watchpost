@@ -5,10 +5,15 @@ services:
     # reach this port has full read/write. Widen deliberately (see the README's
     # security section), never by accident.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${WATCHPOST_HOST_PORT:-8080}:8080"
     env_file:
       - path: .env
         required: false
+    environment:
+      # Wins over .env, so a WATCHPOST_HOST or WATCHPOST_PORT set there for
+      # `cargo run` cannot move the app off the port mapped above.
+      - WATCHPOST_HOST=0.0.0.0
+      - WATCHPOST_PORT=8080
     volumes:
       - ./data:/app/data
     restart: unless-stopped
