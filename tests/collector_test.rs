@@ -20,7 +20,7 @@ use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::setup::apply_token;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
-use watchpost::types::{GhRepo, PopularKind};
+use watchpost::types::{AssetSnapshot, GhRepo, PopularKind};
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
@@ -727,12 +727,84 @@ async fn an_asset_renamed_between_two_syncs_leaves_one_row_for_the_day() {
         scalar::<String>(&state, "SELECT asset_name FROM release_assets").await,
         "app-1.0.0.apk"
     );
-    let total = state
+    assert_eq!(downloads_total(&state).await, Some(16));
+}
+
+/// GitHub answering "no releases" is a reading. A repo whose last release was
+/// deleted since yesterday holds no downloads today, however often it is read.
+#[tokio::test]
+async fn an_empty_release_list_is_recorded_as_read() {
+    let server = MockServer::start().await;
+    mount_discovery(&server, vec![repo_json(ID_A, REPO_A)]).await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}/releases")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_yesterdays_asset(&state).await;
+    run_cycle(state.clone()).await;
+    run_cycle(state.clone()).await;
+
+    // Yesterday's and today's, once each.
+    assert_eq!(count(&state, "release_readings").await, 2);
+    assert_eq!(downloads_total(&state).await, Some(0));
+}
+
+/// A release list GitHub did not answer with is not a reading: the total stays
+/// at its last known level.
+#[tokio::test]
+async fn a_failed_release_read_is_not_recorded_as_an_empty_one() {
+    let server = MockServer::start().await;
+    mount_discovery(&server, vec![repo_json(ID_A, REPO_A)]).await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}/releases")))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_yesterdays_asset(&state).await;
+    run_cycle(state.clone()).await;
+
+    assert_eq!(count(&state, "release_readings").await, 1);
+    assert_eq!(downloads_total(&state).await, Some(500));
+}
+
+async fn seed_yesterdays_asset(state: &AppState) {
+    let yesterday = (Utc::now().date_naive() - chrono::Duration::days(1)).to_string();
+    state
+        .db
+        .call(move |c| {
+            queries::upsert_release_assets(
+                c,
+                ID_A,
+                &yesterday,
+                &[AssetSnapshot {
+                    release_tag: "v1".into(),
+                    asset_name: "app.bin".into(),
+                    download_count: 500,
+                    created_at: None,
+                }],
+            )
+        })
+        .await
+        .unwrap();
+}
+
+async fn downloads_total(state: &AppState) -> Option<i64> {
+    state
         .db
         .call(|c| queries::latest_downloads_total(c, ID_A))
         .await
-        .unwrap();
-    assert_eq!(total, Some(16));
+        .unwrap()
 }
 
 #[tokio::test]

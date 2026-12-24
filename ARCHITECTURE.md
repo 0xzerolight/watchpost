@@ -68,7 +68,9 @@ The schema is deliberately opinionated about what a missing number means:
   clones) do not.
 - A day's release-asset rows are that day's complete asset list: a `/releases` read either lists
   every asset or writes nothing, and a later read the same day removes the assets it no longer
-  lists. The download total is the newest such day's sum, so an asset GitHub stops listing, renamed
+  lists. `release_readings` records every day that was read, so an empty list is a zero rather
+  than a day not observed; a repo that has never had an asset still shows no download figure. The
+  download total is the newest such day's sum, so an asset GitHub stops listing, renamed
   or deleted, drops out rather than being carried forward on its own. Download growth is measured
   per asset instead: each adds what it gained since its own previous reading, so an asset or release
   that leaves lowers the total without counting as negative downloads. A period's growth is the sum
@@ -77,10 +79,10 @@ The schema is deliberately opinionated about what a missing number means:
   reading is a baseline. An asset's previous reading is the newest one under its name with the same
   upload time, so an asset renamed onto a name another one had is not measured against it. One
   over-count is accepted: an asset renamed away and back is measured from its last reading under
-  the first name, so what it gained under the second counts twice.
-  `release_assets.created_at` is GitHub's upload time, which a rename keeps
-  and a re-upload changes. It is NULL on rows written before schema v5 until a sync stamps the
-  asset's time onto them.
+  the first name, so what it gained under the second counts twice. `release_assets.created_at` is
+  GitHub's upload time, which a rename keeps and a re-upload changes. It is NULL on rows written
+  before schema v5 until a sync stamps the asset's time onto them. Empty reads made before schema
+  v6 were not recorded.
 - Before any schema upgrade the database is copied through SQLite's backup API to
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
