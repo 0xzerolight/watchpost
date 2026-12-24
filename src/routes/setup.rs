@@ -124,7 +124,10 @@ pub async fn setup_submit(State(state): State<Arc<AppState>>, body: String) -> R
 /// it. `Err` carries copy that is safe to render.
 ///
 /// Saving also ends every repo's backoff ([`queries::clear_backoff`]), so the
-/// next sync tries them all with the new token.
+/// next sync tries them all with the new token. The client is installed inside
+/// the same database call, while it still holds the connection: a cycle on the
+/// old token asks there whether it was replaced before it records a failure, so
+/// it can never put a backoff back between the two steps.
 ///
 /// Refused outright while `WATCHPOST_GITHUB_TOKEN` supplies the token, before
 /// anything is sent or saved. The pages offer no form then, but the endpoints
@@ -136,7 +139,7 @@ pub async fn setup_submit(State(state): State<Arc<AppState>>, body: String) -> R
 /// and passes one with no repository permissions at all — which is the right
 /// outcome, since a missing permission costs one endpoint rather than the
 /// install.
-pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
+pub async fn apply_token(state: &Arc<AppState>, raw: &str) -> Result<(), String> {
     if state.gh_slot().source == TokenSource::Env {
         return Err(TOKEN_FROM_ENVIRONMENT.to_owned());
     }
@@ -161,7 +164,7 @@ pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
         }
     }
 
-    let owned = token.to_owned();
+    let (app, owned) = (Arc::clone(state), token.to_owned());
     state
         .db
         .call(move |c| {
@@ -169,16 +172,14 @@ pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
             queries::set_setting(&tx, queries::GITHUB_TOKEN_KEY, &owned)?;
             queries::clear_backoff(&tx)?;
             tx.commit()?;
+            app.install_token(gh, &owned, TokenSource::Database);
             Ok(())
         })
         .await
         .map_err(|e| {
             warn!(error = %e, "could not save the token");
             "Could not save the token — see the container log.".to_owned()
-        })?;
-
-    state.install_token(gh, token, TokenSource::Database);
-    Ok(())
+        })
 }
 
 /// One field out of an urlencoded body.
