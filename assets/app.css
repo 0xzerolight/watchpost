@@ -511,6 +511,11 @@
   line-height: 1.2;
 }
 
+/* Which of the totals the chart under it plots, close above the plot. */
+.wp-chart-label {
+  margin: 0;
+}
+
 /*
  * Recent-changes feed, grouped by UTC day: a small muted day heading, then
  * that day's rows, each a repo link with its deltas right after it. The deltas
@@ -719,7 +724,9 @@
  * separate the two hues. The colour is on text, so it has to reach 4.5:1, not
  * the 3:1 that is enough for a chart mark. The green and red marker slots do
  * not reach it in every scheme; `--wp-delta-*` (Pico's ins/del text colours)
- * measure at least 5.6:1 on the page and on a card in either scheme.
+ * measure at least 5.6:1 on the page and on a card in either scheme. A change
+ * with no good or bad direction (open issues, open PRs) keeps the bare class
+ * and with it the page's text colour.
  */
 .wp-delta {
   font-size: var(--wp-text-sm);

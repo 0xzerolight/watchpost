@@ -240,6 +240,22 @@ fn json_island<T: Serialize>(id: Option<&str>, class: Option<&str>, value: &T) -
 /// `Some(0)` is an observed "nothing moved" and `None` an em-dash "nobody
 /// looked", the same distinction every table here keeps.
 pub fn delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
+    badge_spans(
+        values,
+        days,
+        "wp-delta wp-delta-up",
+        "wp-delta wp-delta-down",
+    )
+}
+
+/// [`delta_badge`] for a figure where more is neither good nor bad, such as
+/// open issues: the sign gives the direction and the text keeps the page's
+/// colour, because green says "good" and red says "bad".
+pub fn neutral_delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
+    badge_spans(values, days, "wp-delta", "wp-delta")
+}
+
+fn badge_spans(values: &[Option<i64>; PERIOD_COUNT], days: i64, up: &str, down: &str) -> Html {
     html! {
         span class="wp-kpi-delta" {
             @for ((period, _), value) in PERIODS.iter().zip(values) {
@@ -248,8 +264,8 @@ pub fn delta_badge(values: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
                         data-period-value=(period)
                         hidden[*period != days]
                         class=(match value {
-                            Some(n) if *n > 0 => "wp-delta wp-delta-up",
-                            Some(n) if *n < 0 => "wp-delta wp-delta-down",
+                            Some(n) if *n > 0 => up,
+                            Some(n) if *n < 0 => down,
                             _ => "wp-delta wp-muted",
                         }) {
                         @match value {
