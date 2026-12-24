@@ -21,7 +21,8 @@ use crate::charts::OptionalChart;
 use crate::routes::html::{
     ALL_DAYS, Notice, PERIOD_COUNT, PERIODS, Placement, announced, date_stamp, delta_badge,
     empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
-    kind_class, period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
+    kind_class, neutral_delta_badge, period_select, plural, render_markdown, signed, slash_breaks,
+    spinner, table_wrap,
 };
 use crate::series::{
     downloads_removed, growth_per_period, last_observed, per_period, sum_observed,
@@ -969,8 +970,8 @@ fn kpi_group(view: &RepoView, name: &str, class: &str, cards: &[Card], default_i
 /// empty caption rather than one vouching for a dash.
 ///
 /// Open issues and open PRs are backlogs, where more is neither good nor bad,
-/// so `wp-kpi-neutral` keeps their change in plain ink rather than in the green
-/// and red the other tiles use.
+/// so [`neutral_delta_badge`] keeps their change in plain ink rather than in the
+/// green and red the other tiles use.
 fn kpi_tile(
     title: &str,
     canvas_id: &str,
@@ -987,12 +988,12 @@ fn kpi_tile(
         (KpiValue::PerPeriod(values), None) => values,
         (KpiValue::Level(_), None) => &[None; PERIOD_COUNT],
     };
-    let class = match canvas_id {
-        "chart_issues" | "chart_prs" => "wp-kpi wp-kpi-neutral",
-        _ => "wp-kpi",
+    let badge = match canvas_id {
+        "chart_issues" | "chart_prs" => neutral_delta_badge,
+        _ => delta_badge,
     };
     html! {
-        button type="button" class=(class) data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
+        button type="button" class="wp-kpi" data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
             span class="wp-kpi-label wp-muted wp-small" { (title) }
             strong class="wp-kpi-value" {
                 @match value {
@@ -1010,7 +1011,7 @@ fn kpi_tile(
             }
             span class="wp-kpi-foot" {
                 @if let Some(values) = delta {
-                    (delta_badge(values, days))
+                    (badge(values, days))
                 }
                 (kpi_caption(covered, since, days))
             }
@@ -1533,6 +1534,9 @@ fn local_day(now: chrono::DateTime<chrono::Utc>, tz: Tz) -> String {
 /// otherwise be a GET that drops the entry into the address bar. As a POST it
 /// reaches the CSRF check and is refused with the styled page.
 ///
+/// The `data-confirm-*` copy is for the one question adding can raise: app.js
+/// asks before the swap throws away typing in a row being edited.
+///
 /// Each field sits in its own wrapper so the form can be a grid: Date, Title
 /// and Kind on one line, Link and Notes full width. `field` emits label,
 /// control and message as siblings, and the control and its `small` must stay
@@ -1553,6 +1557,8 @@ fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Html {
                 hx-post=(action)
                 hx-target="#events-section"
                 hx-swap="outerHTML"
+                data-confirm-title="Unsaved changes"
+                data-confirm-label="Add anyway"
                 hx-disabled-elt="find button[type=submit]"
                 hx-indicator="#event-add-spinner" {
                 div class="wp-event-field" {
@@ -1646,12 +1652,14 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                         impact.and_then(|series| event_impact(series, event, events)).as_ref(),
                     ))
                 }
-                // Shown by `applyFilter` when the kind filter leaves no row.
+                // Shown by `syncFilterEmpty` when the kind filter leaves no
+                // row to draw: every kind muted, or every row the closed
+                // list keeps. The sentence holds for both.
                 // Without it the table was a bare header, which reads as a
                 // repo with no events.
                 tr class="wp-filter-empty" data-filter-empty hidden {
                     td colspan="4" class="wp-muted" {
-                        "All kinds are hidden. Press All to show them."
+                        "The kind filter hides every event here. Press All to show them."
                     }
                 }
             }
@@ -1865,7 +1873,9 @@ pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html 
                 // would look tidier and would post an empty event: htmx drops
                 // disabled inputs, and this row *is* what `hx-include` collects.
                 // Save keeps Pico's fill: it is the one action on the row that
-                // commits anything.
+                // commits anything. Its `data-confirm-*` copy is for the
+                // question app.js asks when the section swap would throw away
+                // typing in another event form.
                 button type="button" class="wp-action wp-action-primary"
                     id=(format!("event-save-{event_id}"))
                     data-save
@@ -1873,6 +1883,8 @@ pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html 
                     hx-include="closest tr"
                     hx-target="#events-section"
                     hx-swap="outerHTML"
+                    data-confirm-title="Unsaved changes"
+                    data-confirm-label="Save anyway"
                     hx-disabled-elt="this"
                     hx-indicator="closest tr" { "Save" }
                 button type="button" class="wp-action" id=(format!("event-cancel-{event_id}"))
@@ -2684,23 +2696,24 @@ mod tests {
     #[test]
     fn open_issues_and_prs_change_in_neutral_ink() {
         let mut payload = payload(7, Some(3));
-        payload.series.forks = Some(vec![Some(4)]);
-        payload.series.watchers = Some(vec![Some(4)]);
-        payload.series.issues = Some(vec![Some(4)]);
-        payload.series.prs = Some(vec![Some(4)]);
+        payload.series.forks = Some(vec![Some(4), Some(6)]);
+        payload.series.watchers = Some(vec![Some(6), Some(4)]);
+        payload.series.issues = Some(vec![Some(4), Some(6)]);
+        payload.series.prs = Some(vec![Some(6), Some(4)]);
         let kpis = KpiData::of(&payload.series, &[]);
         let repo = repo();
         let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
-        for (id, class) in [
-            ("chart_forks", "wp-kpi"),
-            ("chart_watchers", "wp-kpi"),
-            ("chart_issues", "wp-kpi wp-kpi-neutral"),
-            ("chart_prs", "wp-kpi wp-kpi-neutral"),
+        for (id, badge) in [
+            ("chart_forks", r#"class="wp-delta wp-delta-up">+2<"#),
+            ("chart_watchers", r#"class="wp-delta wp-delta-down">−2<"#),
+            ("chart_issues", r#"class="wp-delta">+2<"#),
+            ("chart_prs", r#"class="wp-delta">−2<"#),
         ] {
-            assert!(
-                out.contains(&format!(r#"class="{class}" data-kpi-tile="{id}""#)),
-                "{id}: {out}"
-            );
+            let tile = out
+                .split("<button")
+                .find(|tile| tile.contains(&format!(r#"data-kpi-tile="{id}""#)))
+                .expect("a tile for the metric");
+            assert!(tile.contains(badge), "{id}: {tile}");
         }
     }
 
@@ -2910,6 +2923,29 @@ mod tests {
         assert_eq!(out.matches("aria-invalid").count(), 2, "out was {out}");
     }
 
+    /// app.js may ask before an add or a save, because the section swap throws
+    /// away typing in every other event form. Without this copy the dialog
+    /// would read "Confirm / Confirm" and not say that OK still saves.
+    #[test]
+    fn adding_and_saving_carry_the_copy_for_the_unsaved_changes_question() {
+        let add = event_add_form(1, None, Tz::UTC).into_string();
+        assert!(
+            add.contains(r#"data-confirm-title="Unsaved changes" data-confirm-label="Add anyway""#),
+            "add was {add}"
+        );
+        let row = event_form_row(1, 7, &EventDraft::default()).into_string();
+        assert!(
+            row.contains(
+                r#"data-confirm-title="Unsaved changes" data-confirm-label="Save anyway""#
+            ),
+            "row was {row}"
+        );
+        // The question itself is only app.js's to raise: an `hx-confirm` here
+        // would ask on every save.
+        assert!(!add.contains("hx-confirm"), "add was {add}");
+        assert!(!row.contains("hx-confirm"), "row was {row}");
+    }
+
     #[test]
     fn the_add_form_disables_its_own_submit_and_names_a_spinner() {
         // Double-clicking Add is the one way to create a duplicate event, and
@@ -3108,7 +3144,7 @@ mod tests {
             events_section(&events_view(&numbered_events(1), &["hn".to_owned()])).into_string();
         assert!(
             out.contains(
-                r#"<tr class="wp-filter-empty" data-filter-empty hidden><td colspan="4" class="wp-muted">All kinds are hidden. Press All to show them.</td></tr></tbody>"#
+                r#"<tr class="wp-filter-empty" data-filter-empty hidden><td colspan="4" class="wp-muted">The kind filter hides every event here. Press All to show them.</td></tr></tbody>"#
             ),
             "out was {out}"
         );

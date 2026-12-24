@@ -387,11 +387,6 @@
   flex-basis: 100%;
 }
 
-/* More open issues is not good news and fewer is not bad: plain ink. */
-.wp-kpi-neutral :is(.wp-delta-up, .wp-delta-down) {
-  color: inherit;
-}
-
 /*
  * Two columns on a phone, with an odd last tile taking the whole row. Three
  * tiles used to read as a pair plus an orphan with a hole beside it.
@@ -549,6 +544,11 @@
   font-size: var(--wp-text-figure);
   font-variant-numeric: var(--wp-figure-numeric);
   line-height: 1.2;
+}
+
+/* Which of the totals the chart under it plots, close above the plot. */
+.wp-chart-label {
+  margin: 0;
 }
 
 /*
@@ -759,7 +759,9 @@
  * separate the two hues. The colour is on text, so it has to reach 4.5:1, not
  * the 3:1 that is enough for a chart mark. The green and red marker slots do
  * not reach it in every scheme; `--wp-delta-*` (Pico's ins/del text colours)
- * measure at least 5.6:1 on the page and on a card in either scheme.
+ * measure at least 5.6:1 on the page and on a card in either scheme. A change
+ * with no good or bad direction (open issues, open PRs) keeps the bare class
+ * and with it the page's text colour.
  */
 .wp-delta {
   font-size: var(--wp-text-sm);
@@ -2182,9 +2184,10 @@ main h2 {
 /*
  * Touch targets. On a coarse pointer the small controls grow their hit area
  * to WCAG 2.5.8's 24px or more: Edit and Delete get 36px, being a destructive
- * pair 4px apart, and so do toolbar buttons, selects and the picker's names. The type, colours and widths stay as drawn, and a mouse
- * never sees any of this. It sits after every rule it adjusts, which share its
- * weight.
+ * pair 4px apart, and so do toolbar buttons, selects, the picker's names, and
+ * the two disclosures drawn as buttons, "Switch repository" and "+ Add event".
+ * The type, colours and widths stay as drawn, and a mouse never sees any of
+ * this. It sits after every rule it adjusts, which share its weight.
  */
 @media (pointer: coarse) {
   th a[data-sort-link] {
@@ -2213,6 +2216,13 @@ main h2 {
   .wp-actions > button,
   main select {
     min-height: 2.25rem;
+  }
+
+  /* Padding, not a minimum height, which would leave the label at the top. The
+     line is 1.5em and the borders 2px, so the box comes to 2.25rem. */
+  .wp-repo-nav details.dropdown > summary,
+  .wp-add-event > summary:not([role]) {
+    padding-block: calc((2.25rem - 1.5em) / 2 - 1px);
   }
 
   /* Inline, so the padding grows the target and not the row. */

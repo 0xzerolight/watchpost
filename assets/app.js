@@ -100,9 +100,10 @@
    * Scriptable backgroundColor for bars. Slightly translucent at rest so the
    * hover state has somewhere to go, and fainter for a bucket only partly
    * observed (`chart.$wp.partial`, from `bucketCoverage`), so a three-day week
-   * beside seven-day ones reads as incomplete rather than as a slump. Read off
-   * borderColor at draw time for the reason `areaGradient` is: `applyTheme`
-   * rewrites borderColor, and the next resolve follows it.
+   * beside seven-day ones, or today beside whole days, reads as incomplete
+   * rather than as a slump. Read off borderColor at draw time for the reason
+   * `areaGradient` is: `applyTheme` rewrites borderColor, and the next resolve
+   * follows it.
    */
   function barFill(context) {
     var chart = context.chart;
@@ -418,7 +419,8 @@
   /*
    * How many days a bucket spans on the calendar: 7 for a week, the month's
    * own length for a month, and null at day zoom, where a bucket is one day
-   * and cannot be partly observed.
+   * and has no days to miss. Today's is unfinished all the same, which is
+   * `bucketCoverage`'s to say.
    */
   function calendarSpan(key, kind) {
     if (kind === "week") {
@@ -571,12 +573,7 @@
         row.hidden = isHidden(row.dataset.kind);
       });
 
-    var empty = document.querySelector("#events-section [data-filter-empty]");
-    if (empty) {
-      empty.hidden = !!empty.parentElement.querySelector(
-        "tr:not([hidden]):not([data-filter-empty])",
-      );
-    }
+    syncFilterEmpty();
 
     // Each chip names its own kind in an attribute, so nothing here depends on
     // the chips' order or on their labels — a kind literally called "All" is
@@ -588,6 +585,24 @@
     });
 
     redrawMarkers();
+  }
+
+  /*
+   * Show the row that says the kind filter left nothing to see, whenever the
+   * table draws no event. Two things hide a row, the filter and the closed
+   * list (`setMore`), so both call this: with every row the closed list keeps
+   * muted, closing it used to leave a bare header.
+   */
+  function syncFilterEmpty() {
+    var empty = document.querySelector("#events-section [data-filter-empty]");
+    if (!empty) {
+      return;
+    }
+    var closed = empty.closest("table").classList.contains("wp-collapsed");
+    empty.hidden = !!empty.parentElement.querySelector(
+      "tr:not([hidden]):not([data-filter-empty])" +
+        (closed ? ":not(.wp-more-row)" : ""),
+    );
   }
 
   /*
@@ -1079,7 +1094,7 @@
     title.className = "wp-tip-title";
     // The bucket heading the period change rewrites, read off the chart, not
     // a captured array. It carries the "N of 7 days observed" note for a
-    // partly observed bucket (`bucketCoverage`).
+    // partly observed bucket, or today's "still counting" (`bucketCoverage`).
     title.textContent = chart.$wp.titles[index] || "";
     tip.appendChild(title);
 
@@ -1464,7 +1479,9 @@
    * max series is the one counted; a 'last' series is a carried level, whole
    * on any day it has. A bucket that observed nothing is left alone, because
    * its rows already read "not observed" and "0 of 7 days" would say it twice.
-   * Day zoom has no spans, so nothing there changes.
+   * Day zoom has no spans, so only its last bucket can be partial: that is
+   * today, the UTC day the server ends every series on, and GitHub is still
+   * counting it. It says "still counting" rather than a number of days.
    *
    * The first bucket can also be short because the period starts inside it.
    * Its other days were observed and are simply not on screen, so its heading
@@ -1479,15 +1496,21 @@
       }
     });
     var seen = counted ? view.observed[counted.source] : null;
+    var today = view.kind === "day" ? view.titles.length - 1 : -1;
     var partial = view.titles.map(function (_title, i) {
       var span = view.spans[i];
-      return !!(seen && span && seen[i] > 0 && seen[i] < span);
+      return !!(
+        seen && seen[i] > 0 && (i === today || (span && seen[i] < span))
+      );
     });
     return {
       partial: partial,
       titles: view.titles.map(function (title, i) {
         if (!partial[i]) {
           return title;
+        }
+        if (i === today) {
+          return title + " · still counting";
         }
         var of = " of " + view.spans[i];
         if (i > 0 || !view.cutTo) {
@@ -2551,12 +2574,18 @@
       titleEl.textContent = CONFIRM_DEFAULT;
       okBtn.textContent = CONFIRM_DEFAULT;
       okBtn.classList.remove("wp-confirm-danger");
-      // Focus goes back to the button that asked. The platform restores it by
-      // itself only when that button held focus to begin with, and Safari does
-      // not focus a button on click — without this a cancel would drop the
-      // reader at the top of the document. `elt` is still on the page: the
-      // request this is deciding has not been issued yet.
-      if (elt && elt.isConnected && typeof elt.focus === "function") {
+      // The platform has put focus back where it was, which for a Save asked
+      // for with Enter is the field being typed in. Where nothing held focus
+      // it goes to the button that asked: Safari does not focus a button on
+      // click, and without this a cancel would drop the reader at the top of
+      // the document. `elt` is still on the page: the request this is deciding
+      // has not been issued yet.
+      if (
+        document.activeElement === document.body &&
+        elt &&
+        elt.isConnected &&
+        typeof elt.focus === "function"
+      ) {
         elt.focus();
       }
       done(confirmed);
@@ -2576,8 +2605,46 @@
     return true;
   }
 
+  var EVENT_EDITOR = "form.wp-event-form, tr.wp-edit-row";
+
+  var UNSAVED =
+    "Another event form on this page has changes that are not saved. " +
+    "They will be lost.";
+
   /*
-   * Answer `hx-confirm` with the dialog instead of `window.confirm`.
+   * Whether a request would throw away typing in an event form other than its
+   * own.
+   *
+   * Every event added, saved or deleted replaces the whole events section, and
+   * with it the add form and every other row being edited. An editor counts
+   * when a field differs from the value it was rendered with, so one that was
+   * only opened asks nothing. A refused one counts as it stands: the server
+   * rendered the refused text back into it, and none of that is saved.
+   */
+  function discardsTyping(detail) {
+    if (detail.target.id !== "events-section") {
+      return false;
+    }
+    var own = detail.elt.closest(EVENT_EDITOR);
+    return Array.from(detail.target.querySelectorAll(EVENT_EDITOR)).some(
+      function (editor) {
+        return (
+          editor !== own &&
+          (!!editor.querySelector('[aria-invalid="true"]') ||
+            Array.from(editor.querySelectorAll("input, textarea")).some(
+              function (field) {
+                return field.value !== field.defaultValue;
+              },
+            ))
+        );
+      },
+    );
+  }
+
+  /*
+   * Answer `hx-confirm` with the dialog instead of `window.confirm`, and ask
+   * about unsaved typing (`discardsTyping`) whether or not the element brought
+   * a question. A Delete that has both asks them in one dialog.
    *
    * htmx fires this before it would prompt, and hands over an `issueRequest` to
    * call once the answer is known — so cancelling the event and resolving it
@@ -2591,16 +2658,22 @@
    */
   document.addEventListener("htmx:confirm", function (evt) {
     var detail = evt.detail;
-    // Fires for every request htmx makes; only an element carrying an
-    // `hx-confirm` brings a question, and the rest must proceed untouched.
-    if (!detail || !detail.question) {
+    // Fires for every request htmx makes, and one with nothing to ask must
+    // proceed untouched.
+    if (!detail) {
+      return;
+    }
+    var question = [detail.question, discardsTyping(detail) && UNSAVED]
+      .filter(Boolean)
+      .join(" ");
+    if (!question) {
       return;
     }
     var dlg = document.getElementById("wp-confirm");
     if (!dlg || typeof dlg.showModal !== "function") {
       return;
     }
-    var opened = openConfirm(dlg, detail.question, detail.elt, function (ok) {
+    var opened = openConfirm(dlg, question, detail.elt, function (ok) {
       if (ok) {
         detail.issueRequest(true);
       }
@@ -2695,6 +2768,7 @@
         open ? "data-more-hide" : "data-more-show",
       );
     }
+    syncFilterEmpty();
   }
 
   /* Collapse every disclosure table in `root`, or `root` itself, unless the reader opened it. */
@@ -2833,7 +2907,7 @@
   // -------------------------------------------------------------------------
 
   /*
-   * Which element started the request in flight, as an id.
+   * Which element started the newest request, as an id, and the request itself.
    *
    * htmx already restores focus across a swap, but only for an element that
    * still held it when the response arrived — it reads `document.activeElement`
@@ -2846,8 +2920,14 @@
    * Recording the id at request start is what survives that blur. Elements
    * htmx never disables — sort links, the fields of an edit row and their caret
    * position — are still htmx's to restore, and this leaves them alone.
+   *
+   * The request is kept with the id because two can be in flight: Edit pressed
+   * while a slow table sort is still out. The sort's settle used to take
+   * Edit's id and, finding that button disabled, park focus on the events
+   * section, so the edit row then arrived to find focus already somewhere.
    */
   var pendingFocusId = null;
+  var pendingRequest = null;
 
   /*
    * The id of the control the reader actually pressed.
@@ -2895,6 +2975,7 @@
       return;
     }
     pendingFocusId = pressedId(evt.detail.elt);
+    pendingRequest = evt.detail.xhr;
   });
 
   /* The first thing a reader would type into in a freshly swapped edit row. */
@@ -2932,10 +3013,16 @@
     if (!readerStarted(evt.detail)) {
       return;
     }
+    // An older request settling while a newer one is out: focus belongs to
+    // what the reader pressed last, and that swap has yet to arrive.
+    if (pendingRequest && pendingRequest !== evt.detail.xhr) {
+      return;
+    }
     var id = pendingFocusId;
     // Consumed either way: the request that recorded it is the one settling
     // here, so a later reader-started swap must not inherit a stale id.
     pendingFocusId = null;
+    pendingRequest = null;
     var active = document.activeElement;
     var lost = !active || active === document.body;
 

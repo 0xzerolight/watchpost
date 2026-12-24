@@ -276,9 +276,15 @@ async fn app_js_defines_the_watchpost_namespace() {
         "data-confirm-title",
         "data-confirm-label",
         "data-confirm-danger",
+        // Every event mutation replaces the whole section, other open editors
+        // included. This check is what asks before their typing is lost.
+        "discardsTyping(detail)",
         // The row that says a kind filter hid everything. It ships `hidden`,
         // so without the client half the table is a bare header.
         "[data-filter-empty]",
+        // Closing the older rows can empty the table as well as a chip can, so
+        // the disclosure has to ask too.
+        "syncFilterEmpty();\n  }",
         // An event added under a muted kind lifts the filter; without this the
         // list closes again over a backdated one.
         "unmutedBySave",
@@ -291,6 +297,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // top of the document on every save.
         "htmx:beforeRequest",
         "htmx:afterSettle",
+        // Two requests can be in flight; the older one settling must leave the
+        // newer one's focus alone.
+        "pendingRequest !== evt.detail.xhr",
         // Where focus goes when the control that started the swap left with it.
         // Spelled as the lookup, not the bare id: the id also appears in a
         // comment and in `applyFilter`'s selector, so a plain needle would go
@@ -347,6 +356,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // A null is a day watchpost did not observe, and the tooltip is where
         // that stops looking like a zero.
         "not observed",
+        // Today's bar is still being counted. Lose the note and it is drawn
+        // and titled like a finished day, which reads as a drop.
+        " · still counting",
         // The KPI tiles carry no inline handlers; this delegated pair is the
         // only thing that makes a tile swap the hero panel.
         "data-kpi-tile",

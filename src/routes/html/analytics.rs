@@ -15,7 +15,8 @@ use crate::routes::html::index::{nothing_tracked, sync_failures_notice};
 use crate::routes::html::repo::kpi_caption;
 use crate::routes::html::{
     ALL_DAYS, PERIOD_COUNT, PERIODS, Placement, date_stamp, delta_badge, empty_state, error_glyph,
-    figure, json_script, page_header, period_select, plural, signed, slash_breaks, table_wrap,
+    figure, json_script, neutral_delta_badge, page_header, period_select, plural, signed,
+    slash_breaks, table_wrap,
 };
 use crate::types::{ChangeMetric, RepoChange, RepoOverview};
 
@@ -408,13 +409,14 @@ pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Html {
 /// The sign is spelled out rather than left to colour alone, so the direction
 /// survives a monochrome screen and a reader who cannot separate the two hues.
 /// The figure goes through [`signed`], the one formatter every signed number
-/// on these pages shares.
+/// on these pages shares. Open issues and PRs stay uncoloured, as in the totals
+/// above: see [`neutral_delta_badge`].
 fn delta_chip(metric: ChangeMetric, delta: i64) -> Html {
     let (one, many) = metric.labels();
-    let class = if delta > 0 {
-        "wp-delta wp-delta-up"
-    } else {
-        "wp-delta wp-delta-down"
+    let class = match metric {
+        ChangeMetric::Issues | ChangeMetric::Prs => "wp-delta",
+        _ if delta > 0 => "wp-delta wp-delta-up",
+        _ => "wp-delta wp-delta-down",
     };
     html! {
         span class=(class) {
@@ -433,9 +435,12 @@ fn portfolio_section(view: &AnalyticsView) -> Html {
             @if view.payload.any_observed() {
                 // Frameless, like the repo page's hero chart, so the app draws
                 // one kind of chart one way. A card box around it drew Pico's
-                // wide shadow halo in light and a lighter slab in dark. No
-                // heading: the Stars total directly above names the series.
+                // wide shadow halo in light and a lighter slab in dark. The
+                // label names the series, because four totals sit above it and
+                // any of them could be the one plotted. It is not a heading:
+                // the chart belongs to the section's own.
                 // The canvas id is the `CHART_SPECS` wire contract.
+                p class="wp-chart-label wp-muted wp-small" { "Stars" }
                 div class="wp-hero-chart" {
                     canvas id="chart_stars" role="img" aria-label="Stars over time" {}
                 }
@@ -452,10 +457,10 @@ fn portfolio_section(view: &AnalyticsView) -> Html {
 fn totals_list(totals: &Totals, days: i64) -> Html {
     html! {
         ul class="wp-totals" {
-            (total("Stars", totals.stars, &totals.stars_delta, days))
-            (total("Forks", totals.forks, &totals.forks_delta, days))
-            (total("Open issues", totals.issues, &totals.issues_delta, days))
-            (total("Open PRs", totals.prs, &totals.prs_delta, days))
+            (total("Stars", totals.stars, &totals.stars_delta, days, delta_badge))
+            (total("Forks", totals.forks, &totals.forks_delta, days, delta_badge))
+            (total("Open issues", totals.issues, &totals.issues_delta, days, neutral_delta_badge))
+            (total("Open PRs", totals.prs, &totals.prs_delta, days, neutral_delta_badge))
         }
     }
 }
@@ -466,14 +471,21 @@ fn totals_list(totals: &Totals, days: i64) -> Html {
 /// looked yet.
 ///
 /// The movement says which window it covers ("+34 in 30 days"), in the repo
-/// page's own caption. At All there is no movement to caption.
-fn total(label: &str, value: Option<i64>, deltas: &[Option<i64>; PERIOD_COUNT], days: i64) -> Html {
+/// page's own caption. At All there is no movement to caption. `badge` is
+/// [`delta_badge`], or [`neutral_delta_badge`] where more is not better.
+fn total(
+    label: &str,
+    value: Option<i64>,
+    deltas: &[Option<i64>; PERIOD_COUNT],
+    days: i64,
+    badge: fn(&[Option<i64>; PERIOD_COUNT], i64) -> Html,
+) -> Html {
     html! {
         li {
             span class="wp-muted wp-small" { (label) }
             strong class="wp-total-value" { (figure(value)) }
             span class="wp-kpi-foot" {
-                (delta_badge(deltas, days))
+                (badge(deltas, days))
                 (kpi_caption(deltas, None, days))
             }
         }
@@ -568,12 +580,12 @@ mod tests {
         let out = analytics_body(&view(&Totals::default(), &payload, &rows)).into_string();
         assert!(
             out.contains(
-                r#"<div class="wp-hero-chart"><canvas id="chart_stars" role="img" aria-label="Stars over time"></canvas></div>"#
+                r#"<p class="wp-chart-label wp-muted wp-small">Stars</p><div class="wp-hero-chart"><canvas id="chart_stars" role="img" aria-label="Stars over time"></canvas></div>"#
             ),
             "out was {out}"
         );
-        // No card box, no grid track and no heading of its own: the Stars
-        // total directly above already names the series.
+        // No card box, no grid track and no heading of its own: a small label
+        // says which of the four totals above is plotted.
         assert!(!out.contains("wp-card"), "out was {out}");
         assert!(!out.contains("<h3"), "out was {out}");
     }
@@ -676,6 +688,44 @@ mod tests {
         assert!(
             out.contains(r#"<span data-period-value="365" hidden class="wp-kpi-caption"></span>"#),
             "out was {out}"
+        );
+    }
+
+    /// More open issues is not good news and fewer is not bad news, so their
+    /// movement wears neither the green nor the red that stars and forks do.
+    #[test]
+    fn open_issues_and_prs_move_without_a_verdict_in_colour() {
+        let payload = payload(vec![Some(1)]);
+        let rows = [leader("octo/a", Some(3))];
+        let totals = Totals {
+            forks_delta: [Some(-3); PERIOD_COUNT],
+            issues_delta: [Some(9); PERIOD_COUNT],
+            prs_delta: [Some(-4); PERIOD_COUNT],
+            ..Totals::default()
+        };
+        let out = analytics_body(&view_at(&totals, &payload, &rows, 30)).into_string();
+        assert!(
+            out.contains(r#"class="wp-delta wp-delta-down">−3<"#),
+            "out was {out}"
+        );
+        assert!(out.contains(r#"class="wp-delta">+9<"#), "out was {out}");
+        assert!(out.contains(r#"class="wp-delta">−4<"#), "out was {out}");
+
+        let feed = changes_section(
+            &[change(vec![
+                (ChangeMetric::Issues, 2),
+                (ChangeMetric::Prs, -1),
+            ])],
+            false,
+        )
+        .into_string();
+        assert!(
+            feed.contains(r#"<span class="wp-delta">+2 open issues</span>"#),
+            "feed was {feed}"
+        );
+        assert!(
+            feed.contains("<span class=\"wp-delta\">\u{2212}1 open PR</span>"),
+            "feed was {feed}"
         );
     }
 
@@ -950,7 +1000,7 @@ mod tests {
         let out = changes_section(
             &[change(vec![
                 (ChangeMetric::Stars, 3),
-                (ChangeMetric::Issues, -1),
+                (ChangeMetric::Forks, -1),
             ])],
             false,
         )
@@ -961,7 +1011,7 @@ mod tests {
         );
         // U+2212 MINUS SIGN, not a hyphen, and the singular noun for one.
         assert!(
-            out.contains("<span class=\"wp-delta wp-delta-down\">\u{2212}1 open issue</span>"),
+            out.contains("<span class=\"wp-delta wp-delta-down\">\u{2212}1 fork</span>"),
             "out was {out}"
         );
         assert!(out.contains(r#"href="/repos/7""#), "out was {out}");

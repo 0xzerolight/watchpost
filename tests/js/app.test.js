@@ -247,6 +247,34 @@ test("bucketCoverage says how much of a week was observed", () => {
   assert.equal(heading(3), "Week A · 4 of 7 days in this period, 3 observed");
 });
 
+test("bucketCoverage marks today, the last day, as still counting", () => {
+  const view = (seen, kind) => ({
+    kind,
+    titles: ["A", "B"],
+    spans: kind === "day" ? [null, null] : [7, 7],
+    cutTo: 0,
+    observed: { views_count: seen, stars: seen },
+  });
+  const views = specFor("views_count", "sum");
+  assert.deepEqual(app.bucketCoverage(views, view([1, 1], "day")), {
+    partial: [false, true],
+    titles: ["A", "B · still counting"],
+  });
+  // Nothing read today yet: its rows already say "not observed".
+  assert.deepEqual(app.bucketCoverage(views, view([1, 0], "day")), {
+    partial: [false, false],
+    titles: ["A", "B"],
+  });
+  // A running total is whole on any day it has.
+  const stars = app.bucketCoverage(specFor("stars", "last"), view([1, 1], "day"));
+  assert.deepEqual(stars.partial, [false, false]);
+  // A wider bucket keeps its count of days.
+  assert.equal(
+    app.bucketCoverage(views, view([7, 4], "week")).titles[1],
+    "B · 4 of 7 days observed",
+  );
+});
+
 test("bucketCoverage never calls a running total partial", () => {
   const coverage = app.bucketCoverage(specFor("stars", "last"), {
     titles: ["Week A"],
