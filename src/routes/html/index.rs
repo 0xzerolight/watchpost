@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn card_title_is_a_heading_not_a_bold_paragraph() {
         // A grid of cards is a list of sections; each needs a heading for the
-        // document outline. No `.wp-grow`: that utility's `flex: 1 1 auto`
+        // document outline. No class that sets `flex: 1 1 auto`: it
         // would win over the title's zero basis and push the glyph onto a
         // line of its own under a long name.
         let repo = RepoOverview {

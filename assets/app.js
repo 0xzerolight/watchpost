@@ -12,7 +12,7 @@
  *
  * The page hands data over in JSON islands rather than in generated code:
  *   #chart-data   {days, labels:[YYYY-MM-DD…], series:{stars, views_count, …}}
- *   #events-data  [{id, date, kind, title, url}…]
+ *   #events-data  [{id, date, kind, title}…]
  *   .spark-data   [Option<i64>…]  (one per dashboard card, keyed by class)
  * Every series is dense — one slot per UTC day in the window — which is what
  * lets a category axis double as a date index. A `null` is a genuine "not
@@ -201,9 +201,9 @@
   }
 
   /*
-   * Charts this file owns and has not destroyed. Needed because a theme change
-   * has to reach every live chart, and because a marker redraw must not walk
-   * canvases belonging to a page that has since been swapped away.
+   * Every chart this file has built, sparklines included, because a theme
+   * change and a marker redraw have to reach all of them. Nothing leaves the
+   * set: no swap carries a canvas, so a chart lives as long as its page.
    */
   var live = new Set();
 
@@ -1095,47 +1095,6 @@
   }
 
   /*
-   * Tear down whatever chart already owns this canvas.
-   *
-   * Chart.js refuses to build on a canvas that is already in use, and a
-   * discarded instance keeps its resize observer attached; `Chart.getChart` is
-   * the supported way to find it. Sparklines rebuild on their own canvases
-   * after a swap, and `syncChart` comes through here when a canvas holds a
-   * chart it cannot update into the one the spec describes.
-   */
-  function destroyOn(canvas) {
-    var old = Chart.getChart(canvas);
-    if (old) {
-      live.delete(old);
-      old.destroy();
-    }
-  }
-
-  /*
-   * Destroy every chart whose canvas has left the document.
-   *
-   * `destroyOn` cannot catch these. An `outerHTML` swap brings *new* canvas
-   * elements — `Chart.getChart(newCanvas)` finds nothing, and the charts bound
-   * to the discarded ones stay registered with their resize observers attached,
-   * after which `applyTheme` spends its time updating charts drawing into
-   * detached canvases.
-   *
-   * Called only from `htmx:afterSwap`, and that timing is the whole trick:
-   * htmx inserts the new fragment (running any inline init it carries) *before*
-   * it removes the old one, so at the moment charts are rebuilt the outgoing
-   * canvases are still connected and nothing here would match. By `afterSwap`
-   * they are gone.
-   */
-  function pruneDetached() {
-    live.forEach(function (chart) {
-      if (!chart.canvas || !chart.canvas.isConnected) {
-        live.delete(chart);
-        chart.destroy();
-      }
-    });
-  }
-
-  /*
    * How big a marker one point gets: visible only where the run of observed
    * points around it is too short to read as a line.
    *
@@ -1438,8 +1397,6 @@
   }
 
   function createChart(canvas, spec, view, events) {
-    destroyOn(canvas);
-
     var chart = new Chart(canvas, {
       type: spec.type,
       data: {
@@ -1566,7 +1523,6 @@
     // the CSS-derived greys onto ticks, grid and tooltip in one pass.
     applyChartChrome(chart);
     chart.update("none");
-    return chart;
   }
 
   /*
@@ -1575,31 +1531,19 @@
    * The update path is the point of the whole arrangement: a period change
    * re-labels and re-fills the live charts instead of destroying them, which
    * is what it takes for the cards not to blank for a frame on every zoom.
-   * Building from scratch is left for the canvas that has no chart yet — a
-   * first render, or an htmx swap that brought new canvas elements with it.
+   * Building from scratch is left for the first render, when the canvas has no
+   * chart yet.
    */
   function syncChart(spec, view, events) {
     var canvas = document.getElementById(spec.canvasId);
     if (!canvas) {
-      return null;
+      return;
     }
 
     var chart = Chart.getChart(canvas);
-    // Anything that is not already this spec's chart cannot be updated into
-    // one: a different plot type, a different number of series, a series
-    // whose bar/line shape differs from its descriptor's, or a chart this
-    // file did not build and therefore holds no `$wp` on.
-    if (
-      !chart ||
-      !chart.$wp ||
-      chart.config.type !== spec.type ||
-      chart.data.datasets.length !== spec.datasets.length ||
-      spec.datasets.some(function (descriptor, i) {
-        var built = chart.data.datasets[i].type === "bar";
-        return built !== (descriptor.style === "bar");
-      })
-    ) {
-      return createChart(canvas, spec, view, events);
+    if (!chart) {
+      createChart(canvas, spec, view, events);
+      return;
     }
 
     chart.data.labels = view.keys;
@@ -1617,16 +1561,7 @@
     chart.$wp.titles = coverage.titles;
     chart.$wp.partial = coverage.partial;
     chart.update("none");
-    return chart;
   }
-
-  /*
-   * The `#chart-data` island the current charts were built from. The
-   * `htmx:afterSwap` handler compares against it so that a swap which left the
-   * island alone — every event mutation does — does not destroy and rebuild
-   * charts that are already showing the right data.
-   */
-  var chartSource = null;
 
   /* The whole-history payload the charts zoom over, and the period showing. */
   var chartPayload = null;
@@ -1728,13 +1663,11 @@
     if (typeof Chart === "undefined") {
       return false;
     }
-    var el = document.getElementById("chart-data");
     var payload = readJson("chart-data");
     if (!payload || !Array.isArray(payload.labels) || !payload.labels.length) {
       return false;
     }
     chartPayload = payload;
-    chartSource = el;
     renderCharts(payload, normalisePeriod(payload.days));
     return true;
   }
@@ -2024,27 +1957,16 @@
     }
   }
 
-  function initSparklines(root) {
+  function initSparklines() {
     if (typeof Chart === "undefined") {
       return;
     }
-    var scope = root && root.querySelectorAll ? root : document;
-    var canvases = Array.prototype.slice.call(
-      scope.querySelectorAll("canvas.spark"),
-    );
-    // An htmx swap can deliver the canvas as the swapped element itself, which
-    // `querySelectorAll` on that element would not find.
-    if (scope.matches && scope.matches("canvas.spark")) {
-      canvases.push(scope);
-    }
-
     var colour = css("--wp-marker-0", "#1f5bb5");
-    canvases.forEach(function (canvas) {
+    document.querySelectorAll("canvas.spark").forEach(function (canvas) {
       var values = sparkData(canvas);
       if (!values) {
         return;
       }
-      destroyOn(canvas);
       var chart = new Chart(canvas, {
         type: "line",
         data: {
@@ -2864,7 +2786,7 @@
   function boot() {
     lastAnnounced = announcement(document);
     applyTheme();
-    initSparklines(document);
+    initSparklines();
     // Charts filter the page themselves as the last step of rendering, so the
     // fallback only runs for a page that has none (or has no Chart.js).
     if (!initRepoCharts()) {
@@ -2874,9 +2796,7 @@
 
   /*
    * The chart period selector. Delegated on `document` rather than bound to the
-   * element, because the charts section is rendered by the server (and can
-   * arrive in a swap): a listener bound at boot would either miss it or hold on
-   * to a select that has since been replaced.
+   * element, like every other listener here.
    *
    * The raw value goes to `setPeriod`, which allowlists it — the same thing the
    * inline `onchange` this replaced used to do.
@@ -2909,37 +2829,16 @@
 
   document.addEventListener("htmx:afterSwap", function (evt) {
     var target = evt.target;
-    if (!target || !target.querySelectorAll) {
-      return;
-    }
-    pruneDetached();
-    if (
-      target.querySelector("canvas.spark") ||
-      (target.matches && target.matches("canvas.spark"))
-    ) {
-      initSparklines(target);
-    }
     // A sorted table arrives as fresh server markup, so its links carry the
     // period the page was requested at all over again — reapply the zoom to
     // them or the next sort undoes it.
     if (target.id === "refs-table" || target.id === "paths-table") {
       updateSortLinks(currentDays);
     }
-    // The swapped markup carries data islands, not scripts, so this is what
-    // picks them up. A swap that replaced `#chart-data` needs the charts
-    // rebuilt; every other one — an event mutation is the usual case — only
-    // needs the markers re-read and the filter pushed back onto the fresh
-    // chips, which is a redraw rather than a rebuild.
-    var chartEl = document.getElementById("chart-data");
-    if (chartEl && chartEl !== chartSource) {
-      // Same contract `boot` reads: a false answer means nothing rendered and
-      // therefore nothing filtered the page, so the fallback still owes it a
-      // pass — an island that arrived unparseable or with no labels would
-      // otherwise leave the fresh chips showing every kind.
-      if (!initRepoCharts()) {
-        applyFilter();
-      }
-    } else if (document.getElementById("events-data")) {
+    // No fragment carries a canvas or `#chart-data`, so a swap never rebuilds
+    // a chart. An event mutation does replace `#events-data` and the chips:
+    // re-read the markers and push the filter back onto the fresh chips.
+    if (document.getElementById("events-data")) {
       refreshMarkers();
     }
   });

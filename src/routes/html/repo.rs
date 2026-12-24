@@ -376,7 +376,6 @@ pub struct EventMarker {
     pub date: String,
     pub kind: Option<String>,
     pub title: String,
-    pub url: Option<String>,
 }
 
 impl From<&Event> for EventMarker {
@@ -386,7 +385,6 @@ impl From<&Event> for EventMarker {
             date: e.date.clone(),
             kind: e.kind.clone(),
             title: e.title.clone(),
-            url: e.url.clone(),
         }
     }
 }
@@ -796,8 +794,7 @@ fn charts_section(view: &RepoView) -> Html {
                 (kpi_row(view, default_id))
                 (hero_charts(&view.payload.series, default_id))
                 // Data only — the charts are built by app.js on
-                // `DOMContentLoaded`, and rebuilt from this island if a swap
-                // ever delivers a new one.
+                // `DOMContentLoaded` from this island.
                 (json_script("chart-data", view.payload))
             } @else {
                 (empty_state("No metrics yet — charts appear after the first sync.", None))

@@ -374,7 +374,7 @@ pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Html {
             }
             @if changes.is_empty() {
                 (empty_state(
-                    "Nothing changed in the last 14 days.",
+                    &format!("Nothing changed in the last {CHANGES_DAYS} days."),
                     None,
                 ))
             } @else {

@@ -1292,10 +1292,6 @@ async fn events_data_island_carries_the_markers() {
     assert_eq!(markers[0]["date"], json!(days_ago(2)));
     assert_eq!(markers[0]["kind"], json!("hn"));
     assert_eq!(markers[0]["title"], json!("Show HN: watchpost"));
-    assert_eq!(
-        markers[0]["url"],
-        json!("https://news.ycombinator.com/item?id=1")
-    );
     assert!(markers[0]["id"].is_i64(), "markers were {markers:?}");
 
     // The read-only table renders the event with its kind badge.
