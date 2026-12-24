@@ -28,7 +28,9 @@ use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
 use watchpost::state::AppState;
-use watchpost::types::{AssetSnapshot, GhRepo, NewEvent, StatSnapshot, TrafficDay, TrafficKind};
+use watchpost::types::{
+    AssetSnapshot, GhRepo, NewEvent, PopularDay, StatSnapshot, TrafficDay, TrafficKind,
+};
 
 const REPO_A: &str = "octo/aaa";
 const ID_A: i64 = 1;
@@ -213,39 +215,32 @@ impl Harness {
             .unwrap();
     }
 
-    /// Referrer rows are written with their deltas already set: `popular_items`
-    /// sums `count_delta`, and going through `update_deltas_recent` would make
-    /// the expected totals depend on its window rather than on this seed.
-    async fn seed_referrer(&self, id: i64, date: String, name: &str, delta: i64, uniques: i64) {
-        let name = name.to_owned();
+    /// `count` is what GitHub reports: the views of the 14 days up to `date`,
+    /// not that day's own.
+    async fn seed_referrer(&self, id: i64, date: String, name: &str, count: i64, uniques: i64) {
+        let row = PopularDay {
+            name: name.to_owned(),
+            title: None,
+            count,
+            uniques,
+        };
         self.state
             .db
-            .call(move |c| {
-                c.execute(
-                    "INSERT INTO repo_referrers
-                       (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)",
-                    rusqlite::params![id, date, name, delta, uniques],
-                )?;
-                Ok(())
-            })
+            .call(move |c| queries::upsert_referrers(c, id, &date, &[row]))
             .await
             .unwrap();
     }
 
-    async fn seed_path(&self, id: i64, date: String, path: &str, title: &str, delta: i64) {
-        let (path, title) = (path.to_owned(), title.to_owned());
+    async fn seed_path(&self, id: i64, date: String, path: &str, title: &str, count: i64) {
+        let row = PopularDay {
+            name: path.to_owned(),
+            title: Some(title.to_owned()),
+            count,
+            uniques: 2,
+        };
         self.state
             .db
-            .call(move |c| {
-                c.execute(
-                    "INSERT INTO repo_popular_paths
-                       (repo_id, date, path, title, count, uniques, count_delta, uniques_delta)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 2, ?5, 2)",
-                    rusqlite::params![id, date, path, title, delta],
-                )?;
-                Ok(())
-            })
+            .call(move |c| queries::upsert_paths(c, id, &date, &[row]))
             .await
             .unwrap();
     }

@@ -84,6 +84,13 @@ out to weeks or months, or the all-time referrer and path tables — the uniques
 peak daily value in that range, not a total. Counts (non-unique views and clones) are summed,
 because those are events.
 
+**All-time referrer and path views are rebuilt, not summed.** GitHub reports each referrer and path
+as a rolling 14-day total, so two stored days mostly count the same views. The tables chain windows
+that share no day: a row's total is its own count on top of the total from at least 15 days before
+it, or the previous row's total where that is larger. The figure is never above the real traffic. It
+falls short for the time before the first run, for days that went unread, and while a source was too
+quiet for GitHub's top ten.
+
 **The period selector is a zoom, not a query.** A repo page opens on its whole history and ships
 every day of it to the browser, so switching to 7, 30, 90 days or a year is instant and offline;
 the `?days=` in the address bar is only a starting zoom, and the referrer and path tables ignore it

@@ -130,10 +130,8 @@ CREATE INDEX idx_repos_tracked       ON repos(tracked, hidden);",
 /// `repo_stats` leads with `repo_id`, which the `(repo_id, date)` primary key
 /// already covers. It only cost the collector a write per row per cycle.
 ///
-/// What replaces it is keyed `(repo_id, key, date)`, the order the two hottest
-/// traffic queries want it in: `popular_items` groups by the key within one
-/// repo, and the delta `UPDATE`'s `LAG` partitions by `(repo_id, key)` ordered
-/// by `date`. The existing `(repo_id, date)` indexes stay — that `UPDATE`'s
+/// What replaces it is keyed `(repo_id, key, date)`, the order the delta
+/// `UPDATE`'s `LAG` partitions in: by `(repo_id, key)`, ordered by `date`. The existing `(repo_id, date)` indexes stay — that `UPDATE`'s
 /// outer half still filters a trailing date window per repo.
 fn migrate_v2(tx: &rusqlite::Transaction) -> Result<(), DbError> {
     tx.execute_batch(
