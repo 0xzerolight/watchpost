@@ -17,8 +17,17 @@ $Branch = if ($env:WATCHPOST_REF)       { $env:WATCHPOST_REF }       else { 'mai
 $Dir    = if ($env:WATCHPOST_DIR)       { $env:WATCHPOST_DIR }       else { Join-Path $HOME 'watchpost' }
 # The port on this machine. Deliberately not WATCHPOST_PORT: that is the port
 # the binary binds inside the container, which the compose mapping fixes at
-# 8080. See compose.prod.yml.
-$Port   = if ($env:WATCHPOST_HOST_PORT) { $env:WATCHPOST_HOST_PORT } else { '8080' }
+# 8080. See compose.prod.yml. Unset, a re-run keeps the port the previous run
+# saved.
+$envFile   = Join-Path $Dir '.env'
+$savedPort = if (Test-Path $envFile) {
+    Get-Content $envFile |
+        ForEach-Object { if ($_ -match '^WATCHPOST_HOST_PORT=["'']?(\d+)') { $Matches[1] } } |
+        Select-Object -Last 1
+}
+$Port   = if ($env:WATCHPOST_HOST_PORT) { $env:WATCHPOST_HOST_PORT }
+          elseif ($savedPort)           { $savedPort }
+          else                          { '8080' }
 
 function Write-Info  { param($m) Write-Host "[+] $m" -ForegroundColor Green }
 function Write-Warn  { param($m) Write-Host "[!] $m" -ForegroundColor Yellow }
@@ -49,7 +58,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'data') | Out-Null
 # --- Compose file ---
 $composeUrl = "https://raw.githubusercontent.com/$Repo/$Branch/compose.prod.yml"
 Write-Info 'Downloading docker-compose.yml...'
-Invoke-WebRequest -Uri $composeUrl -OutFile (Join-Path $Dir 'docker-compose.yml') -UseBasicParsing
+$composeFile = Join-Path $Dir 'docker-compose.yml'
+Invoke-WebRequest -Uri $composeUrl -OutFile "$composeFile.new" -UseBasicParsing
+if ((Test-Path $composeFile) -and
+    (Get-FileHash $composeFile).Hash -ne (Get-FileHash "$composeFile.new").Hash) {
+    Copy-Item $composeFile "$composeFile.bak" -Force
+    Write-Warn "Replaced a docker-compose.yml that differed. The old one is $composeFile.bak"
+}
+Move-Item "$composeFile.new" $composeFile -Force
 
 # No PUID/PGID here. Docker Desktop on Windows does not map host uids onto bind
 # mounts the way a Linux host does, so writing them would be cargo cult — the
@@ -57,7 +73,6 @@ Invoke-WebRequest -Uri $composeUrl -OutFile (Join-Path $Dir 'docker-compose.yml'
 #
 # The port is upserted rather than written, so a re-run never truncates vars the
 # user added by hand (a WATCHPOST_TZ, a token).
-$envFile = Join-Path $Dir '.env'
 $lines = if (Test-Path $envFile) {
     @(Get-Content $envFile | Where-Object { $_ -notmatch '^WATCHPOST_HOST_PORT=' })
 } else {

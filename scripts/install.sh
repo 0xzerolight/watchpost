@@ -26,7 +26,13 @@ INSTALL_DIR="${WATCHPOST_DIR:-$HOME/watchpost}"
 # The port on *this machine*. Deliberately not WATCHPOST_PORT: that is the port
 # the binary binds inside the container, which the compose mapping and the
 # healthcheck both fix at 8080. See compose.prod.yml.
-PORT="${WATCHPOST_HOST_PORT:-8080}"
+# Unset, a re-run keeps the port the previous run saved.
+ENV_FILE="$INSTALL_DIR/.env"
+PORT="${WATCHPOST_HOST_PORT:-}"
+if [ -z "$PORT" ] && [ -f "$ENV_FILE" ]; then
+    PORT="$(sed -n "s/^WATCHPOST_HOST_PORT=[\"']\{0,1\}\([0-9]\{1,\}\).*/\1/p" "$ENV_FILE" | tail -n 1)"
+fi
+PORT="${PORT:-8080}"
 # Autostart persistence is opt-in. Set WATCHPOST_AUTOSTART=yes|no to answer
 # non-interactively; a piped run with no answer defaults to "no".
 AUTOSTART="${WATCHPOST_AUTOSTART:-}"
@@ -63,7 +69,13 @@ mkdir -p "$INSTALL_DIR/data"
 # --- Compose file ---
 COMPOSE_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}/compose.prod.yml"
 info "Downloading docker-compose.yml..."
-curl -fsSL "$COMPOSE_URL" -o "$INSTALL_DIR/docker-compose.yml"
+COMPOSE_FILE="$INSTALL_DIR/docker-compose.yml"
+curl -fsSL "$COMPOSE_URL" -o "$COMPOSE_FILE.new"
+if [ -f "$COMPOSE_FILE" ] && ! cmp -s "$COMPOSE_FILE" "$COMPOSE_FILE.new"; then
+    cp "$COMPOSE_FILE" "$COMPOSE_FILE.bak"
+    warn "Replaced a docker-compose.yml that differed. The old one is ${COMPOSE_FILE}.bak"
+fi
+mv "$COMPOSE_FILE.new" "$COMPOSE_FILE"
 
 # --- PUID/PGID, so the bind-mounted ./data is writable by this host user ---
 # Docker bind mounts keep host ownership. If this user's uid/gid is not the
@@ -74,7 +86,6 @@ curl -fsSL "$COMPOSE_URL" -o "$INSTALL_DIR/docker-compose.yml"
 # added by hand (a WATCHPOST_PORT override, a WATCHPOST_TZ, a token).
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"
-ENV_FILE="$INSTALL_DIR/.env"
 
 upsert_env() {
     local key="$1" value="$2" file="$3"
