@@ -73,7 +73,8 @@ docker compose exec -u "$(id -u)" watchpost watchpost --backup data/snapshot.db
 
 `-u` makes the file yours rather than root's. The path is inside the container, where only `data/`
 is shared with the host. An existing file is never overwritten, and a failure exits non-zero. Move
-the copy to another disk: one that sits beside the database is lost with it.
+the copy to another disk: one that sits beside the database is lost with it. In PowerShell on Windows,
+leave out `-u "$(id -u)"`.
 
 A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
 watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a
@@ -93,7 +94,8 @@ docker compose up -d
 
 Do not skip the `rm`: sidecars left from the newer database can corrupt the restored one. A copy
 from an older version is upgraded at startup, after a backup of its own. One from a newer version is
-refused, so update watchpost first.
+refused, so update watchpost first. In PowerShell the `rm` line is
+`Remove-Item data/watchpost.db-wal, data/watchpost.db-shm -Force -ErrorAction Ignore`.
 
 ## Reporting a vulnerability
 
