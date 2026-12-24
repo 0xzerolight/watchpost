@@ -276,6 +276,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         "data-confirm-title",
         "data-confirm-label",
         "data-confirm-danger",
+        // Every event mutation replaces the whole section, other open editors
+        // included. This check is what asks before their typing is lost.
+        "discardsTyping(detail)",
         // The row that says a kind filter hid everything. It ships `hidden`,
         // so without the client half the table is a bare header.
         "[data-filter-empty]",

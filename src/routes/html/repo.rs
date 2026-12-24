@@ -1370,6 +1370,9 @@ fn local_day(now: chrono::DateTime<chrono::Utc>, tz: Tz) -> String {
 /// otherwise be a GET that drops the entry into the address bar. As a POST it
 /// reaches the CSRF check and is refused with the styled page.
 ///
+/// The `data-confirm-*` copy is for the one question adding can raise: app.js
+/// asks before the swap throws away typing in a row being edited.
+///
 /// Each field sits in its own wrapper so the form can be a grid: Date, Title
 /// and Kind on one line, Link and Notes full width. `field` emits label,
 /// control and message as siblings, and the control and its `small` must stay
@@ -1390,6 +1393,8 @@ fn event_add_form(repo_id: i64, draft: Option<&EventDraft>, tz: Tz) -> Html {
                 hx-post=(action)
                 hx-target="#events-section"
                 hx-swap="outerHTML"
+                data-confirm-title="Unsaved changes"
+                data-confirm-label="Add anyway"
                 hx-disabled-elt="find button[type=submit]"
                 hx-indicator="#event-add-spinner" {
                 div class="wp-event-field" {
@@ -1667,7 +1672,9 @@ pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html 
                 // would look tidier and would post an empty event: htmx drops
                 // disabled inputs, and this row *is* what `hx-include` collects.
                 // Save keeps Pico's fill: it is the one action on the row that
-                // commits anything.
+                // commits anything. Its `data-confirm-*` copy is for the
+                // question app.js asks when the section swap would throw away
+                // typing in another event form.
                 button type="button" class="wp-action wp-action-primary"
                     id=(format!("event-save-{event_id}"))
                     data-save
@@ -1675,6 +1682,8 @@ pub fn event_form_row(repo_id: i64, event_id: i64, values: &EventDraft) -> Html 
                     hx-include="closest tr"
                     hx-target="#events-section"
                     hx-swap="outerHTML"
+                    data-confirm-title="Unsaved changes"
+                    data-confirm-label="Save anyway"
                     hx-disabled-elt="this"
                     hx-indicator="closest tr" { "Save" }
                 button type="button" class="wp-action" id=(format!("event-cancel-{event_id}"))
@@ -2598,6 +2607,29 @@ mod tests {
             "out was {out}"
         );
         assert_eq!(out.matches("aria-invalid").count(), 2, "out was {out}");
+    }
+
+    /// app.js may ask before an add or a save, because the section swap throws
+    /// away typing in every other event form. Without this copy the dialog
+    /// would read "Confirm / Confirm" and not say that OK still saves.
+    #[test]
+    fn adding_and_saving_carry_the_copy_for_the_unsaved_changes_question() {
+        let add = event_add_form(1, None, Tz::UTC).into_string();
+        assert!(
+            add.contains(r#"data-confirm-title="Unsaved changes" data-confirm-label="Add anyway""#),
+            "add was {add}"
+        );
+        let row = event_form_row(1, 7, &EventDraft::default()).into_string();
+        assert!(
+            row.contains(
+                r#"data-confirm-title="Unsaved changes" data-confirm-label="Save anyway""#
+            ),
+            "row was {row}"
+        );
+        // The question itself is only app.js's to raise: an `hx-confirm` here
+        // would ask on every save.
+        assert!(!add.contains("hx-confirm"), "add was {add}");
+        assert!(!row.contains("hx-confirm"), "row was {row}");
     }
 
     #[test]

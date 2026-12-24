@@ -2452,12 +2452,18 @@
       titleEl.textContent = CONFIRM_DEFAULT;
       okBtn.textContent = CONFIRM_DEFAULT;
       okBtn.classList.remove("wp-confirm-danger");
-      // Focus goes back to the button that asked. The platform restores it by
-      // itself only when that button held focus to begin with, and Safari does
-      // not focus a button on click — without this a cancel would drop the
-      // reader at the top of the document. `elt` is still on the page: the
-      // request this is deciding has not been issued yet.
-      if (elt && elt.isConnected && typeof elt.focus === "function") {
+      // The platform has put focus back where it was, which for a Save asked
+      // for with Enter is the field being typed in. Where nothing held focus
+      // it goes to the button that asked: Safari does not focus a button on
+      // click, and without this a cancel would drop the reader at the top of
+      // the document. `elt` is still on the page: the request this is deciding
+      // has not been issued yet.
+      if (
+        document.activeElement === document.body &&
+        elt &&
+        elt.isConnected &&
+        typeof elt.focus === "function"
+      ) {
         elt.focus();
       }
       done(confirmed);
@@ -2477,8 +2483,46 @@
     return true;
   }
 
+  var EVENT_EDITOR = "form.wp-event-form, tr.wp-edit-row";
+
+  var UNSAVED =
+    "Another event form on this page has changes that are not saved. " +
+    "They will be lost.";
+
   /*
-   * Answer `hx-confirm` with the dialog instead of `window.confirm`.
+   * Whether a request would throw away typing in an event form other than its
+   * own.
+   *
+   * Every event added, saved or deleted replaces the whole events section, and
+   * with it the add form and every other row being edited. An editor counts
+   * when a field differs from the value it was rendered with, so one that was
+   * only opened asks nothing. A refused one counts as it stands: the server
+   * rendered the refused text back into it, and none of that is saved.
+   */
+  function discardsTyping(detail) {
+    if (detail.target.id !== "events-section") {
+      return false;
+    }
+    var own = detail.elt.closest(EVENT_EDITOR);
+    return Array.from(detail.target.querySelectorAll(EVENT_EDITOR)).some(
+      function (editor) {
+        return (
+          editor !== own &&
+          (!!editor.querySelector('[aria-invalid="true"]') ||
+            Array.from(editor.querySelectorAll("input, textarea")).some(
+              function (field) {
+                return field.value !== field.defaultValue;
+              },
+            ))
+        );
+      },
+    );
+  }
+
+  /*
+   * Answer `hx-confirm` with the dialog instead of `window.confirm`, and ask
+   * about unsaved typing (`discardsTyping`) whether or not the element brought
+   * a question. A Delete that has both asks them in one dialog.
    *
    * htmx fires this before it would prompt, and hands over an `issueRequest` to
    * call once the answer is known — so cancelling the event and resolving it
@@ -2492,16 +2536,22 @@
    */
   document.addEventListener("htmx:confirm", function (evt) {
     var detail = evt.detail;
-    // Fires for every request htmx makes; only an element carrying an
-    // `hx-confirm` brings a question, and the rest must proceed untouched.
-    if (!detail || !detail.question) {
+    // Fires for every request htmx makes, and one with nothing to ask must
+    // proceed untouched.
+    if (!detail) {
+      return;
+    }
+    var question = [detail.question, discardsTyping(detail) && UNSAVED]
+      .filter(Boolean)
+      .join(" ");
+    if (!question) {
       return;
     }
     var dlg = document.getElementById("wp-confirm");
     if (!dlg || typeof dlg.showModal !== "function") {
       return;
     }
-    var opened = openConfirm(dlg, detail.question, detail.elt, function (ok) {
+    var opened = openConfirm(dlg, question, detail.elt, function (ok) {
       if (ok) {
         detail.issueRequest(true);
       }
