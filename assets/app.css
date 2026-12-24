@@ -1908,6 +1908,7 @@ main h2 {
  * without `.wp-sort-idle`, so the state needs no second selector.
  */
 .wp-sort-icon {
+  flex: none; /* a phone's traffic header is a flex row and would squash it */
   width: 0.85em;
   height: 0.85em;
   margin-left: var(--wp-space-1);
