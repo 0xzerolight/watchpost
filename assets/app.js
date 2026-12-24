@@ -2108,6 +2108,9 @@
           responsive: true,
           maintainAspectRatio: false,
           animation: false,
+          // The extremes sit on the canvas edge, which would cut half the
+          // stroke off a flat run there.
+          layout: { padding: { top: 1, bottom: 1 } },
           // A sparkline is a shape, not a readout — no axes, no legend, and no
           // tooltip to chase with a pointer.
           scales: { x: { display: false }, y: { display: false } },
