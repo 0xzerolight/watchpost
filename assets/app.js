@@ -1531,7 +1531,9 @@
    * The server names the chart and nothing more, because only this file knows
    * the period showing and how it was bucketed. Per series: the first and last
    * observed value, the highest and when, and how many columns were not
-   * observed. No totals, because uniques must never be summed.
+   * observed. No totals, because uniques must never be summed. A last value
+   * that includes today says so for a count, as `bucketCoverage` does on
+   * screen: read as finished, it sounds like a drop.
    */
   function describeChart(canvas, spec, view) {
     var longDate = function (label) {
@@ -1553,9 +1555,15 @@
       }
       var peak = Math.max.apply(null, seen);
       var missing = values.length - seen.length;
+      var counting =
+        descriptor.mode !== "last" && values[values.length - 1] !== null;
       return (
         label + ": first " + seen[0].toLocaleString("en") +
         ", last " + seen[seen.length - 1].toLocaleString("en") +
+        (counting
+          ? " (" + (view.kind === "day" ? "today" : "this " + view.kind) +
+            ", still counting)"
+          : "") +
         ", highest " + peak.toLocaleString("en") + " " +
         columnName(view.keys[values.indexOf(peak)]) +
         (missing
@@ -3315,6 +3323,7 @@
       compactTick: compactTick,
       computeView: computeView,
       countObserved: countObserved,
+      describeChart: describeChart,
       fmtUtc: fmtUtc,
       getBucketKind: getBucketKind,
       hitsAt: hitsAt,
