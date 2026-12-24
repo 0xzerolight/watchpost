@@ -22,7 +22,9 @@ use crate::routes::html::{
     empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
     kind_class, period_select, plural, render_markdown, signed, slash_breaks, spinner, table_wrap,
 };
-use crate::series::{growth_per_period, last_observed, per_period, sum_observed};
+use crate::series::{
+    downloads_removed, growth_per_period, last_observed, per_period, sum_observed,
+};
 use crate::types::{Event, PopularItem, PopularKind, RepoOverview};
 use crate::urlcheck::validate_event_url;
 
@@ -173,6 +175,8 @@ pub struct KpiData {
     pub clones: [Option<i64>; PERIOD_COUNT],
     pub downloads_level: Option<i64>,
     pub downloads_delta: [Option<i64>; PERIOD_COUNT],
+    /// [`downloads_removed`]: what [`downloads_note`] says left the total.
+    pub downloads_removed: [Option<i64>; PERIOD_COUNT],
     pub pulls_level: Option<i64>,
     pub pulls_delta: [Option<i64>; PERIOD_COUNT],
 }
@@ -195,6 +199,7 @@ impl KpiData {
             clones: per_period(&series.clones_count, sum_observed),
             downloads_level: last_observed(&series.downloads_total),
             downloads_delta: per_period(downloads_gained, sum_observed),
+            downloads_removed: downloads_removed(&series.downloads_total, downloads_gained),
             pulls_level: last_observed(&series.pulls_total),
             pulls_delta: growth_per_period(&series.pulls_total),
         }
@@ -794,6 +799,7 @@ fn charts_section(view: &RepoView) -> Html {
             @if let Some(default_id) = view.payload.series.default_canvas() {
                 (kpi_row(view, default_id))
                 (hero_charts(&view.payload.series, default_id))
+                (downloads_note(&view.kpis.downloads_removed, default_id, selected))
                 // Data only — the charts are built by app.js on
                 // `DOMContentLoaded` from this island.
                 (json_script("chart-data", view.payload))
@@ -921,6 +927,37 @@ fn hero_charts(series: &ChartSeries, default_id: &str) -> Html {
             @if observed {
                 div class="wp-hero-chart" data-kpi-panel=(canvas_id) hidden[canvas_id != default_id] {
                     canvas id=(canvas_id) role="img" aria-label=(format!("{title} over time")) {}
+                }
+            }
+        }
+    }
+}
+
+/// Why the Downloads line fell while its growth badge rose, for each period in
+/// which it did. Nothing at all for a repo whose total never fell.
+///
+/// Both numbers are right: the total is GitHub's own and drops when a release
+/// is removed, while growth counts only downloads gained. Side by side they
+/// read as a contradiction. "Release files", because removing one file from a
+/// release lowers the total as much as removing the release.
+///
+/// Its own panel under the chart's, on the same `data-kpi-panel` contract, so
+/// `selectKpi` shows and hides the two together. Not inside the chart's panel:
+/// Chart.js sizes its canvas to that box.
+fn downloads_note(removed: &[Option<i64>; PERIOD_COUNT], default_id: &str, days: i64) -> Html {
+    const PANEL: &str = "chart_downloads";
+    html! {
+        @if removed.iter().any(Option::is_some) {
+            div data-kpi-panel=(PANEL) hidden[default_id != PANEL] {
+                @for ((period, _), removed) in PERIODS.iter().zip(removed) {
+                    @if let Some(n) = removed {
+                        p class="wp-chart-note wp-muted wp-small"
+                            data-period-value=(period) hidden[*period != days] {
+                            "Removed release files took " (grouped(*n)) " "
+                            (plural(*n, "download", "downloads"))
+                            " off this total. Growth counts only downloads gained, so it did not fall with them."
+                        }
+                    }
                 }
             }
         }
@@ -2373,6 +2410,33 @@ mod tests {
             out.contains(r#"aria-label="Container pulls over time""#),
             "out was {out}"
         );
+    }
+
+    /// The note ships for the periods in which the total fell, on the period
+    /// and panel contracts the client already flips.
+    #[test]
+    fn a_fall_in_downloads_is_explained_only_in_the_periods_that_hold_it() {
+        let mut payload = payload(30, Some(3));
+        payload.series.downloads_total = vec![Some(1612); 40];
+        payload.series.downloads_total[25..].fill(Some(12));
+        let mut kpis = KpiData::of(&payload.series, &[Some(0); 40]);
+        let repo = repo();
+        let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
+        assert!(
+            out.contains(
+                r#"<div data-kpi-panel="chart_downloads" hidden><p class="wp-chart-note wp-muted wp-small" data-period-value="30">Removed release files took 1,600 downloads off this total."#
+            ),
+            "out was {out}"
+        );
+        assert!(
+            !out.contains(r#"<p class="wp-chart-note wp-muted wp-small" data-period-value="7""#),
+            "out was {out}"
+        );
+        assert_eq!(out.matches("wp-chart-note").count(), 4, "out was {out}");
+
+        kpis.downloads_removed = [None; PERIOD_COUNT];
+        let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
+        assert!(!out.contains("wp-chart-note"), "out was {out}");
     }
 
     /// A card whose series was never observed is not rendered: a blank

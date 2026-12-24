@@ -73,7 +73,9 @@ The schema is deliberately opinionated about what a missing number means:
   download total is the newest such day's sum, so an asset GitHub stops listing, renamed
   or deleted, drops out rather than being carried forward on its own. Download growth is measured
   per asset instead: each adds what it gained since its own previous reading, so an asset or release
-  that leaves lowers the total without counting as negative downloads. A period's growth is the sum
+  that leaves lowers the total without counting as negative downloads. When the total fell inside
+  the selected period, a note under the Downloads chart says how many downloads left with it: each
+  day's total before, plus that day's gains, less its total after. A period's growth is the sum
   of its days' gains, and unknown when nothing was read in it. An asset uploaded since the
   repo's previous reading day adds its whole count, because it started from zero; any other first
   reading is a baseline. An asset's previous reading is the newest one under its name with the same

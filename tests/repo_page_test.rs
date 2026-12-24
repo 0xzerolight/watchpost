@@ -499,6 +499,11 @@ async fn a_release_that_leaves_drops_the_total_but_not_the_growth() {
         body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+5</span>"#),
         "{body}"
     );
+    // The two disagree, so the page says why: 1,010 + 5 - 1,000 = 15.
+    assert!(
+        body.contains(r#"data-period-value="7">Removed release files took 1,000 downloads off"#),
+        "{body}"
+    );
 }
 
 /// A release published yesterday at 08:54 is first read holding everything
