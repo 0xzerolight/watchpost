@@ -663,12 +663,12 @@ pub fn repo_body(view: &RepoView) -> Html {
             div class="wp-actions" {
                 (repo_nav(view.popular.repo_id, view.repos))
                 @if let Some(github) = view.github_url {
-                    a href=(github) rel="noopener noreferrer" {
+                    a href=(github) rel="noopener noreferrer" class="wp-small" {
                         "GitHub" span aria-hidden="true" { " ↗" }
                     }
                 }
                 @if let Some(homepage) = homepage {
-                    a href=(homepage) rel="noopener noreferrer" { (homepage) }
+                    a href=(homepage) rel="noopener noreferrer" class="wp-small" { (homepage) }
                 }
                 (export_links(view.popular.repo_id))
             }
