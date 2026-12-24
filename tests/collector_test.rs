@@ -1511,7 +1511,9 @@ async fn backfill_continues_past_failing_repo() {
     seed_tracked(&state, ID_A, REPO_A).await;
     seed_tracked(&state, ID_B, REPO_B).await;
 
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A, ID_B])
+        .await
+        .unwrap();
 
     assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
     assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
@@ -1557,7 +1559,9 @@ async fn backfill_partial_pages_not_marked_synced() {
     seed_tracked(&state, ID_A, REPO_A).await;
 
     // Budget of one page — page 2 is out of reach this cycle.
-    backfill_stars_with_budget(&state, 1, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 1, &[ID_A])
+        .await
+        .unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1602,7 +1606,9 @@ async fn backfill_422_cap_marks_synced() {
     let state = state_for(&server);
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A])
+        .await
+        .unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1612,7 +1618,9 @@ async fn backfill_422_cap_marks_synced() {
     assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, Some(1));
 
     // Second pass must not re-attempt it at all: each page was asked for once.
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A])
+        .await
+        .unwrap();
     server.verify().await;
 }
 
@@ -1659,6 +1667,48 @@ async fn a_repo_whose_backoff_ends_mid_cycle_is_not_backfilled_unchecked() {
     assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
     assert_eq!(stars_on(&state, ID_A, "2020-01-01").await, None);
     assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
+}
+
+/// A repo ticked in Settings while a cycle runs is not on that cycle's list, so
+/// nothing in it has checked whose name it carries. The next cycle does both.
+#[tokio::test]
+async fn a_repo_tracked_mid_cycle_waits_for_its_first_sync_before_the_backfill() {
+    let server = MockServer::start().await;
+    mount_discovery(
+        &server,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    for (id, name) in [(ID_A, REPO_A), (ID_B, REPO_B)] {
+        mount_full_repo(&server, id, name).await;
+        mount_stargazers(&server, name, &["2026-01-01T10:00:00Z"]).await;
+    }
+    let state = state_for(&server);
+    seed_tracked(&state, ID_B, REPO_B).await;
+    // The trigger stands in for the user: A is ticked the moment B's sync is
+    // recorded, after the cycle read its list and before the backfill.
+    let tick = format!(
+        "CREATE TRIGGER tick_a AFTER UPDATE OF last_synced_at ON repos WHEN NEW.id = {ID_B}
+         BEGIN UPDATE repos SET tracked = 1 WHERE id = {ID_A}; END"
+    );
+    state
+        .db
+        .call(move |c| c.execute_batch(&tick).map_err(Into::into))
+        .await
+        .unwrap();
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!((report.repos_ok, report.repos_tracked), (1, 1));
+    assert!(repo_field::<bool>(&state, ID_A, "tracked").await);
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+    assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, None);
+    assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!(report.repos_ok, 2);
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 1);
 }
 
 /// The syncs are done by the time the backfill runs, so its failures are easy
@@ -1774,7 +1824,11 @@ async fn the_star_backfill_without_a_token_is_a_no_op() {
     let state = state_without_a_token();
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    assert!(backfill_stars_with_budget(&state, 10, &[]).await.is_ok());
+    assert!(
+        backfill_stars_with_budget(&state, 10, &[ID_A])
+            .await
+            .is_ok()
+    );
 }
 
 // ---- GHCR container pulls ---------------------------------------------------

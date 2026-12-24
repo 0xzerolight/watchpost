@@ -121,12 +121,11 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
         return report;
     }
 
-    let mut skipped: Vec<i64> = Vec::new();
+    let mut synced: Vec<i64> = Vec::new();
     for (i, repo) in tracked.iter().enumerate() {
         if in_backoff(repo) {
             info!(repo = %repo.name, "skipped: in backoff");
             report.repos_skipped += 1;
-            skipped.push(repo.id);
             continue;
         }
         // Read per repo, not once per cycle: a long cycle can cross midnight,
@@ -143,6 +142,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                     warn!(repo = %repo.name, error = %e, "recording sync success failed");
                 }
                 report.repos_ok += 1;
+                synced.push(repo.id);
             }
             Ok(Some(partial)) => {
                 // Data landed, so the repo is healthy enough to retry next
@@ -151,6 +151,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 // with one permanently broken endpoint would otherwise walk its
                 // streak to the 24h cap and take its first real failure there.
                 record_partial(&state, repo, &partial).await;
+                synced.push(repo.id);
                 report.repos_failed += 1;
                 failed.push((repo.name.clone(), partial));
             }
@@ -198,7 +199,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 
     // Whatever stopped the cycle would fail every backfill request too.
     if report.aborted.is_none()
-        && let Err(e) = backfill_stars(&state, &skipped).await
+        && let Err(e) = backfill_stars(&state, &synced).await
     {
         match cycle_abort(&e) {
             // No repo to note it on: this cycle's syncs are already done.
@@ -578,10 +579,10 @@ fn user_message(e: &AppError) -> String {
 }
 
 /// Backfill full star history for repos that have never had it, spending at
-/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them. `skipped` are
-/// the repos this cycle passed over, which are passed over here too.
-pub async fn backfill_stars(state: &AppState, skipped: &[i64]) -> Result<(), GhError> {
-    backfill_stars_with_budget(state, STAR_PAGE_BUDGET, skipped).await
+/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them. `synced` are
+/// the repos this cycle has synced, and the only ones touched here.
+pub async fn backfill_stars(state: &AppState, synced: &[i64]) -> Result<(), GhError> {
+    backfill_stars_with_budget(state, STAR_PAGE_BUDGET, synced).await
 }
 
 /// [`backfill_stars`] with an explicit page budget (tests inject a small one).
@@ -594,7 +595,7 @@ pub async fn backfill_stars(state: &AppState, skipped: &[i64]) -> Result<(), GhE
 pub async fn backfill_stars_with_budget(
     state: &AppState,
     budget: u32,
-    skipped: &[i64],
+    synced: &[i64],
 ) -> Result<(), GhError> {
     // Reached directly from the tests as well as from a cycle, so it resolves
     // the client itself rather than taking one: an unconfigured install has
@@ -620,10 +621,10 @@ pub async fn backfill_stars_with_budget(
         // Only a repo this cycle has synced. This call goes by name, and only a
         // sync notices that GitHub has given the name to another repo
         // ([`GhError::NameReused`]); `stars_synced` would make the stranger's
-        // history final. The rows were read after the syncs, so a repo whose
-        // sync has just failed is in backoff here. One the cycle skipped may no
-        // longer be, because its backoff can end in between; hence `skipped`.
-        if skipped.contains(&repo.id) || in_backoff(&repo) {
+        // history final. The rows alone cannot tell: a repo ticked in Settings
+        // while the cycle ran looks new rather than unsynced, and one the cycle
+        // skipped can be out of its backoff by now.
+        if !synced.contains(&repo.id) {
             continue;
         }
         let mut running = 0i64;
