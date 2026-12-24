@@ -240,8 +240,6 @@ async fn create_lands_row_and_markers() {
     assert_eq!(events[0].repo_id, ID_A);
 }
 
-/// The impact line comes from series the mutation response loads itself, so
-/// a swapped section keeps it, and so does the row Cancel swaps back.
 /// Logging a release by hand replaces the automatic entry, deleting the event
 /// brings it back, and no event route reaches the release itself.
 #[tokio::test]
@@ -292,6 +290,57 @@ async fn a_release_logged_by_hand_stands_in_for_the_automatic_one() {
     }
 }
 
+/// GitHub numbers its releases and watchpost its events, so an id can name one
+/// of each. Every event route means the event, and once that is gone the
+/// release answers 404 like any other.
+#[tokio::test]
+async fn a_release_with_an_events_id_is_never_served_or_changed_as_the_event() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let id = h
+        .create(ID_A, &[("date", "2026-08-10"), ("title", "Typed")])
+        .await;
+    let release = Release {
+        id,
+        tag: "v9".into(),
+        name: None,
+        url: None,
+        // Newer than the event, so it comes first in the list.
+        date: "2026-08-12".into(),
+        prerelease: false,
+    };
+    h.state
+        .db
+        .call(move |c| queries::replace_releases(c, ID_A, &[release]))
+        .await
+        .unwrap();
+    let uri = format!("/repos/{ID_A}/events/{id}");
+    let edit = format!("{uri}/edit");
+
+    let row = body_string(h.get(&uri).await).await;
+    assert!(row.contains(&format!("event-row-{id}")), "{row}");
+    assert!(!row.contains("release-row-"), "{row}");
+
+    let changed = [("date", "2026-08-10"), ("title", "Changed")];
+    let resp = h.send("PUT", &uri, &changed).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(h.events(ID_A).await[0].title, "Changed");
+
+    let body = body_string(h.send("DELETE", &uri, &[]).await).await;
+    assert!(h.events(ID_A).await.is_empty());
+    assert!(body.contains(&format!("release-row-{id}")), "{body}");
+
+    for uri in [&uri, &edit] {
+        assert_eq!(h.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    for method in ["PUT", "DELETE"] {
+        let resp = h.send(method, &uri, &changed).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method}");
+    }
+}
+
+/// The impact line comes from series the mutation response loads itself, so
+/// a swapped section keeps it, and so does the row Cancel swaps back.
 #[tokio::test]
 async fn a_mutation_response_keeps_the_impact_lines() {
     let h = harness();
