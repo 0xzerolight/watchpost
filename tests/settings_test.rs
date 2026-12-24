@@ -541,6 +541,12 @@ async fn discover_keeps_unsaved_selections_without_saving_them() {
         "the unsaved untick must survive the refresh; body was {body}"
     );
     assert!(body.contains("selections kept"), "body was {body}");
+    // Rendered checked, the ticks look saved to the browser; this is what stops
+    // the end of a sync from replacing them.
+    assert!(
+        body.starts_with(r#"<form id="repos-picker" data-unsaved "#),
+        "body was {body}"
+    );
     // Refresh is not Save: the db still holds the saved state.
     assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
 }
@@ -611,6 +617,7 @@ async fn save_toggles_tracked() {
 
     assert!(body.starts_with(r#"<form id="repos-picker""#), "{body}");
     assert!(body.contains("Saved"), "body was {body}");
+    assert!(!body.contains("data-unsaved"), "body was {body}");
     assert_eq!(h.tracked_ids().await, HashSet::from([ID_B]));
     assert!(
         body.contains(r#"name="tracked" value="2" checked"#),
@@ -883,6 +890,58 @@ async fn sync_status_is_idle_before_any_cycle() {
     assert!(body.contains("No sync since watchpost started."), "{body}");
     assert!(body.contains("wp-notice-info"), "{body}");
     assert!(!body.contains("hx-trigger"), "body was {body}");
+}
+
+/// The picker is only as fresh as the page. The poll that finds the cycle over
+/// is what tells app.js to fetch it again; one that fired during the cycle
+/// would refetch it every two seconds.
+#[tokio::test]
+async fn only_the_poll_that_finds_the_sync_finished_asks_for_a_fresh_picker() {
+    let h = harness().await;
+    *h.state.sync.lock().unwrap() = SyncStatus::Running {
+        started: chrono::Utc::now(),
+    };
+    let running = h.get("/sync/status").await;
+    assert!(running.headers().get("hx-trigger").is_none());
+
+    *h.state.sync.lock().unwrap() = SyncStatus::Done {
+        finished: chrono::Utc::now(),
+        ok: 0,
+        failed: Vec::new(),
+        skipped: 0,
+        tracked: 0,
+        aborted: None,
+    };
+    let done = h.get("/sync/status").await;
+    assert_eq!(done.headers()["hx-trigger"], "wp-synced");
+
+    // What app.js then asks for is the picker alone.
+    h.seed(ID_A, REPO_A, false).await;
+    let picker = body_string(h.get_hx("/settings", "repos-picker").await).await;
+    assert!(picker.starts_with(r#"<form id="repos-picker""#), "{picker}");
+    assert!(picker.contains(REPO_A), "{picker}");
+}
+
+/// The setup page sends the reader here while the first discovery is still
+/// running. The page used to ask them to load what was already loading.
+#[tokio::test]
+async fn a_first_run_says_the_repositories_are_loading() {
+    let h = harness().await;
+    *h.state.sync.lock().unwrap() = SyncStatus::Running {
+        started: chrono::Utc::now(),
+    };
+    let body = body_string(h.get("/settings").await).await;
+    assert!(
+        body.contains(r#"<div id="repos-picker"><p aria-busy="true">Loading your repositories…"#),
+        "{body}"
+    );
+    assert!(!body.contains("No repositories known yet"), "{body}");
+    assert!(!body.contains("pick repositories below"), "{body}");
+
+    h.seed(ID_A, REPO_A, false).await;
+    let known = body_string(h.get("/settings").await).await;
+    assert!(!known.contains("Loading your repositories"), "{known}");
+    assert!(known.contains(REPO_A), "{known}");
 }
 
 #[tokio::test]

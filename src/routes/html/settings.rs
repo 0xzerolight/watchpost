@@ -355,7 +355,11 @@ fn schedule_form(view: &ScheduleView) -> Html {
 /// The actions sit under the tables, where a reader who has just ticked the
 /// last row is. With no repos known there is nothing to save, so Refresh is
 /// the only action and the primary one.
-pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> Html {
+///
+/// `unsaved` says that `repos` carries ticks the db does not have. The boxes
+/// are rendered checked, so the browser sees nothing changed, and the refresh
+/// at the end of a sync would replace them without this mark.
+pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, unsaved: bool, tz: Tz) -> Html {
     let (tracked, untracked): (Vec<&RepoRow>, Vec<&RepoRow>) =
         repos.iter().partition(|repo| repo.tracked);
     html! {
@@ -363,6 +367,7 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> H
         // which is what Enter in a field raises. The same attributes on the
         // Save button would leave the keypress doing nothing at all.
         form id="repos-picker"
+            data-unsaved[unsaved]
             hx-post="/settings/repos"
             hx-target="this"
             hx-swap="outerHTML"
@@ -407,6 +412,18 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> H
                     }
                 }
             }
+        }
+    }
+}
+
+/// The picker while the first discovery is still running. "No repositories
+/// known yet — load them from GitHub" asked for what was already happening, so
+/// this says that instead and offers nothing to press. The end of the sync
+/// swaps the real picker in over the same id.
+pub fn picker_loading() -> Html {
+    html! {
+        div id="repos-picker" {
+            p aria-busy="true" { "Loading your repositories…" }
         }
     }
 }
@@ -974,6 +991,7 @@ mod tests {
         let out = repos_picker(
             &[repo("octo/x", Some("2026-08-17T09:05:00Z"), None)],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();
@@ -992,6 +1010,7 @@ mod tests {
         let out = repos_picker(
             &[repo("octo/x", Some("2026-08-17T09:05:00Z"), None)],
             None,
+            false,
             Tz::Europe__Madrid,
         )
         .into_string();
@@ -1000,7 +1019,7 @@ mod tests {
 
     #[test]
     fn picker_makes_the_repo_name_the_checkbox_label() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // The name cell *is* the label, so the whole name is a click target
         // rather than a 16px box beside it — and the visible text is the
@@ -1019,8 +1038,13 @@ mod tests {
 
     #[test]
     fn picker_uses_the_shared_error_glyph() {
-        let out =
-            repos_picker(&[repo("octo/x", None, Some("github 502"))], None, Tz::UTC).into_string();
+        let out = repos_picker(
+            &[repo("octo/x", None, Some("github 502"))],
+            None,
+            false,
+            Tz::UTC,
+        )
+        .into_string();
 
         // The hand-rolled glyph was pointer-only; the shared one is focusable
         // and named.
@@ -1034,7 +1058,7 @@ mod tests {
 
     #[test]
     fn picker_actions_carry_ids_and_one_spinner() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         assert!(out.contains(r#"<div class="wp-actions">"#), "{out}");
         assert!(out.contains(r#"id="repos-save""#), "{out}");
@@ -1052,7 +1076,7 @@ mod tests {
 
     #[test]
     fn picker_actions_disable_themselves_while_they_run() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // Both actions re-render the picker they live in; a second press mid
         // flight races the swap that is about to replace them. The save request
@@ -1074,7 +1098,7 @@ mod tests {
 
     #[test]
     fn picker_form_posts_itself_so_enter_saves() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // The save is the form's request, not the button's: htmx triggers a
         // form on `submit`, which is what Enter in a field raises. Hang the
@@ -1101,7 +1125,7 @@ mod tests {
 
     #[test]
     fn picker_empty_uses_the_shared_empty_state() {
-        let out = repos_picker(&[], None, Tz::UTC).into_string();
+        let out = repos_picker(&[], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(
                 r#"<div class="wp-empty"><p>No repositories known yet — load them from GitHub.</p></div>"#
@@ -1116,7 +1140,7 @@ mod tests {
     /// this wrapper instead.
     #[test]
     fn picker_table_scrolls_inside_its_own_wrapper() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(r#"<div class="overflow-auto wp-table-wrap"><table class="wp-picker" aria-label="Tracked repositories">"#),
             "{out}"
@@ -1390,7 +1414,7 @@ mod tests {
             token_panel(&slot(TokenSource::Unset), None),
             landing_panel(LandingPage::Repos, None),
             schedule_panel(&schedule, Tz::UTC),
-            repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC),
+            repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC),
         ];
         let mut seen = 0;
         for out in pages.map(Html::into_string) {
@@ -1415,6 +1439,7 @@ mod tests {
                 pick(3, "octo/c", true),
             ],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();
@@ -1441,7 +1466,8 @@ mod tests {
     fn an_untracked_row_has_no_last_synced_cell() {
         let mut stale = pick(1, "octo/a", false);
         stale.last_synced_at = Some("2026-08-17T09:05:00Z".to_owned());
-        let out = repos_picker(&[stale, pick(2, "octo/b", false)], None, Tz::UTC).into_string();
+        let out =
+            repos_picker(&[stale, pick(2, "octo/b", false)], None, false, Tz::UTC).into_string();
 
         assert!(!out.contains("<time"), "{out}");
         assert!(!out.contains("never"), "{out}");
@@ -1452,7 +1478,7 @@ mod tests {
     /// on the one screen that exists to pick from it would be a trap.
     #[test]
     fn with_nothing_tracked_the_list_starts_open() {
-        let out = repos_picker(&[pick(1, "octo/a", false)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[pick(1, "octo/a", false)], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(r#"<details class="wp-picker-more" open>"#),
             "{out}"
@@ -1465,8 +1491,13 @@ mod tests {
     /// page-width from its repo on a desktop.
     #[test]
     fn the_sync_error_sits_beside_the_name() {
-        let out =
-            repos_picker(&[repo("octo/x", None, Some("github 502"))], None, Tz::UTC).into_string();
+        let out = repos_picker(
+            &[repo("octo/x", None, Some("github 502"))],
+            None,
+            false,
+            Tz::UTC,
+        )
+        .into_string();
         assert!(
             out.contains(r#"octo/x</label> <span class="wp-danger""#),
             "{out}"
@@ -1483,7 +1514,7 @@ mod tests {
         fork.fork = true;
         let mut archived = pick(2, "octo/b", true);
         archived.archived = true;
-        let out = repos_picker(&[fork, archived], None, Tz::UTC).into_string();
+        let out = repos_picker(&[fork, archived], None, false, Tz::UTC).into_string();
 
         assert!(
             out.contains(r#"octo/a</label> <span class="wp-tag">fork</span>"#),
@@ -1499,7 +1530,7 @@ mod tests {
     /// the primary one.
     #[test]
     fn with_no_repos_refresh_is_the_only_and_primary_action() {
-        let out = repos_picker(&[], None, Tz::UTC).into_string();
+        let out = repos_picker(&[], None, false, Tz::UTC).into_string();
         assert!(!out.contains("repos-save"), "{out}");
         assert!(
             out.contains(
@@ -1517,6 +1548,7 @@ mod tests {
         let out = repos_picker(
             &[pick(1, "octo/a", false), pick(2, "octo/b", true)],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();

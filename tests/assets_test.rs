@@ -255,6 +255,10 @@ async fn app_js_defines_the_watchpost_namespace() {
         // The settings sync poller succeeds every 2s; without this guard it
         // would wipe a sticky toast unread.
         "!readerStarted(evt.detail) && !toastFromBackground",
+        // The end of a sync refreshes the repository picker, unless it holds
+        // ticks nobody has saved.
+        r#"addEventListener("wp-synced""#,
+        "data-unsaved",
         // The delete button's `hx-confirm` is answered by this listener and by
         // the shell's dialog. Lose either half and the prompt silently reverts
         // to `window.confirm`.

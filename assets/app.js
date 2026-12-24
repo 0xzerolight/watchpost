@@ -2811,6 +2811,53 @@
   });
 
   // -------------------------------------------------------------------------
+  // Settings: the picker after a sync
+  // -------------------------------------------------------------------------
+
+  /*
+   * The status poll that finds a sync finished raises `wp-synced` (an
+   * `HX-Trigger` header), and the repository picker is fetched again: on a
+   * first run it is still empty, and after any sync its "Last synced" column
+   * and its last notice are out of date.
+   *
+   * Never over the reader, though. The picker is left alone while it holds
+   * ticks that are not saved, focus, or a Save or Refresh still in flight,
+   * whose answer brings fresh rows and needs the form there to land in. A
+   * listener rather than an `hx-trigger` filter on the picker, because htmx
+   * evaluates a filter as code and the CSP forbids that.
+   */
+  document.addEventListener("wp-synced", function () {
+    var picker = document.getElementById("repos-picker");
+    if (
+      !picker ||
+      picker.hasAttribute("data-unsaved") ||
+      picker.contains(document.activeElement) ||
+      picker.querySelector(".htmx-request")
+    ) {
+      return;
+    }
+    var boxes = Array.from(picker.querySelectorAll("input[type=checkbox]"));
+    if (
+      boxes.some(function (box) {
+        return box.checked !== box.defaultChecked;
+      })
+    ) {
+      return;
+    }
+    // Fresh markup folds the "Not tracked" list away; a reader who had opened
+    // it is reading it.
+    var wasOpen = !!picker.querySelector("details[open]");
+    htmx
+      .ajax("GET", "/settings", { target: "#repos-picker", swap: "outerHTML" })
+      .then(function () {
+        var more = document.querySelector("#repos-picker details");
+        if (more && wasOpen) {
+          more.open = true;
+        }
+      });
+  });
+
+  // -------------------------------------------------------------------------
   // Announcements
   // -------------------------------------------------------------------------
 
