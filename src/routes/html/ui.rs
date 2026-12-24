@@ -389,6 +389,9 @@ pub fn relative_time(at: Option<&str>) -> String {
 /// and reads a future instant as "just now", which is exactly wrong for a
 /// schedule. An instant already past reads "due" — a late tick is late, not
 /// negative.
+///
+/// Hours carry their minutes: a whole-hour bucket truncates, so an interval
+/// just saved as "6h" was answered with "Next sync in 5h".
 pub fn countdown(at: chrono::DateTime<chrono::Utc>) -> String {
     let left = at.signed_duration_since(chrono::Utc::now());
     let (minutes, hours, days) = (left.num_minutes(), left.num_hours(), left.num_days());
@@ -397,7 +400,10 @@ pub fn countdown(at: chrono::DateTime<chrono::Utc>) -> String {
     } else if hours < 1 {
         format!("in {minutes}m")
     } else if days < 1 {
-        format!("in {hours}h")
+        match minutes % 60 {
+            0 => format!("in {hours}h"),
+            rest => format!("in {hours}h {rest}m"),
+        }
     } else {
         format!("in {days}d")
     }
@@ -473,7 +479,11 @@ mod tests {
             "in 42m"
         );
         assert_eq!(
-            countdown(now + Duration::hours(6) + Duration::minutes(30)),
+            countdown(now + Duration::hours(6) + Duration::minutes(30) + Duration::seconds(30)),
+            "in 6h 30m"
+        );
+        assert_eq!(
+            countdown(now + Duration::hours(6) + Duration::seconds(30)),
             "in 6h"
         );
         assert_eq!(
