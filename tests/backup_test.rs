@@ -48,6 +48,31 @@ fn the_command_copies_the_configured_database_and_refuses_to_do_it_twice() {
     );
 }
 
+/// SQLite's own spelling of a path must not lead it to a file other than the
+/// one that was checked and made private.
+#[cfg(unix)]
+#[test]
+fn a_target_spelled_as_a_uri_is_an_ordinary_file_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    Db::open(&dir.path().join("watchpost.db")).unwrap();
+    let old = dir.path().join("old.db");
+    std::fs::write(&old, b"an earlier backup").unwrap();
+
+    for name in ["file:old.db", "file:new.db"] {
+        let out = backup(dir.path(), &["--backup", name]);
+        assert!(out.status.success(), "{out:?}");
+        let copy = dir.path().join(name);
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+        Db::open(&copy).unwrap();
+    }
+
+    assert_eq!(std::fs::read(&old).unwrap(), b"an earlier backup");
+    assert!(!dir.path().join("new.db").exists());
+}
+
 #[test]
 fn a_backup_without_a_path_says_how_to_give_one() {
     let dir = tempfile::tempdir().unwrap();

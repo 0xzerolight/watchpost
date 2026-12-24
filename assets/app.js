@@ -1479,9 +1479,10 @@
    * max series is the one counted; a 'last' series is a carried level, whole
    * on any day it has. A bucket that observed nothing is left alone, because
    * its rows already read "not observed" and "0 of 7 days" would say it twice.
-   * Day zoom has no spans, so only its last bucket can be partial: that is
-   * today, the UTC day the server ends every series on, and GitHub is still
-   * counting it. It says "still counting" rather than a number of days.
+   * The last bucket is partial at every zoom: it holds today, the UTC day the
+   * server ends every series on, and GitHub is still counting it. It says
+   * "still counting" where no missing day already says it is unfinished: at
+   * day zoom, and on a week or month's last day.
    *
    * The first bucket can also be short because the period starts inside it.
    * Its other days were observed and are simply not on screen, so its heading
@@ -1496,11 +1497,11 @@
       }
     });
     var seen = counted ? view.observed[counted.source] : null;
-    var today = view.kind === "day" ? view.titles.length - 1 : -1;
+    var last = view.titles.length - 1;
     var partial = view.titles.map(function (_title, i) {
       var span = view.spans[i];
       return !!(
-        seen && seen[i] > 0 && (i === today || (span && seen[i] < span))
+        seen && seen[i] > 0 && (i === last || (span && seen[i] < span))
       );
     });
     return {
@@ -1509,7 +1510,7 @@
         if (!partial[i]) {
           return title;
         }
-        if (i === today) {
+        if (!view.spans[i] || seen[i] === view.spans[i]) {
           return title + " · still counting";
         }
         var of = " of " + view.spans[i];
@@ -1530,7 +1531,9 @@
    * The server names the chart and nothing more, because only this file knows
    * the period showing and how it was bucketed. Per series: the first and last
    * observed value, the highest and when, and how many columns were not
-   * observed. No totals, because uniques must never be summed.
+   * observed. No totals, because uniques must never be summed. A last value
+   * that includes today says so for a count, as `bucketCoverage` does on
+   * screen: read as finished, it sounds like a drop.
    */
   function describeChart(canvas, spec, view) {
     var longDate = function (label) {
@@ -1552,9 +1555,15 @@
       }
       var peak = Math.max.apply(null, seen);
       var missing = values.length - seen.length;
+      var counting =
+        descriptor.mode !== "last" && values[values.length - 1] !== null;
       return (
         label + ": first " + seen[0].toLocaleString("en") +
         ", last " + seen[seen.length - 1].toLocaleString("en") +
+        (counting
+          ? " (" + (view.kind === "day" ? "today" : "this " + view.kind) +
+            ", still counting)"
+          : "") +
         ", highest " + peak.toLocaleString("en") + " " +
         columnName(view.keys[values.indexOf(peak)]) +
         (missing
@@ -1673,6 +1682,16 @@
             type: "category",
             grid: { display: false },
             border: { display: false },
+            // Room for a whole marker over the last column (`DOT_PX` and its
+            // ring), which could sit a pixel from the canvas edge. Not
+            // `layout.padding`: that also moved the legend, and the plots
+            // that have the room already.
+            afterFit: function (scale) {
+              var halfColumn = scale.options.offset
+                ? scale.width / scale.getLabels().length / 2
+                : 0;
+              scale.paddingRight = Math.max(scale.paddingRight, 5 - halfColumn);
+            },
             // Horizontal ticks only — a tilted date is harder to read than a
             // sparser axis. The padding is what buys the sparseness: a bare
             // `autoSkip` packs date labels shoulder to shoulder in a
@@ -3314,6 +3333,7 @@
       compactTick: compactTick,
       computeView: computeView,
       countObserved: countObserved,
+      describeChart: describeChart,
       fmtUtc: fmtUtc,
       getBucketKind: getBucketKind,
       hitsAt: hitsAt,

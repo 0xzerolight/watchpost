@@ -6,7 +6,8 @@
 //! `#events-section` (the whole timeline, which every event mutation replaces).
 //! A handler that answers an htmx request re-renders exactly one of them, so
 //! every function here is callable on its own rather than only as part of the
-//! whole page — the two `<tr>` renderers below are swapped in on their own too,
+//! whole page — the two `<tr>` renderers ([`event_row`],
+//! [`event_form_row`]) are swapped in on their own too,
 //! by the per-row edit and cancel buttons.
 //!
 //! Changing the period is *not* one of them: the payload carries the repo's

@@ -247,7 +247,7 @@ test("bucketCoverage says how much of a week was observed", () => {
   assert.equal(heading(3), "Week A · 4 of 7 days in this period, 3 observed");
 });
 
-test("bucketCoverage marks today, the last day, as still counting", () => {
+test("bucketCoverage marks the bucket holding today as unfinished", () => {
   const view = (seen, kind) => ({
     kind,
     titles: ["A", "B"],
@@ -268,7 +268,15 @@ test("bucketCoverage marks today, the last day, as still counting", () => {
   // A running total is whole on any day it has.
   const stars = app.bucketCoverage(specFor("stars", "last"), view([1, 1], "day"));
   assert.deepEqual(stars.partial, [false, false]);
-  // A wider bucket keeps its count of days.
+  // On a Sunday, or a month's last day, every day of the bucket is observed.
+  for (const [kind, span] of [["week", 7], ["month", 31]]) {
+    const whole = { ...view([span, span], kind), spans: [span, span] };
+    assert.deepEqual(app.bucketCoverage(views, whole), {
+      partial: [false, true],
+      titles: ["A", "B · still counting"],
+    });
+  }
+  // Before that, the count of days already says it is unfinished.
   assert.equal(
     app.bucketCoverage(views, view([7, 4], "week")).titles[1],
     "B · 4 of 7 days observed",
@@ -286,6 +294,38 @@ test("bucketCoverage never calls a running total partial", () => {
 });
 
 // --- Axis labels and kind colours ------------------------------------------
+
+// --- The chart in words ----------------------------------------------------
+
+test("describeChart says a count that includes today is still counting", () => {
+  const describe = (descriptor, values, count, period) => {
+    let label = "";
+    const canvas = { setAttribute: (_name, text) => (label = text) };
+    const { source } = descriptor;
+    const payload = {
+      labels: days("2026-03-01", count),
+      series: { [source]: values },
+    };
+    const spec = { datasets: [descriptor] };
+    app.describeChart(canvas, spec, app.computeView(payload, period));
+    return label;
+  };
+  const views = { source: "views_count", label: "Views", mode: "sum" };
+  assert.equal(
+    describe(views, [8, 9, 4], 3, 7),
+    "Views by day, Mar 1, 2026 to Mar 3, 2026. " +
+      "Views: first 8, last 4 (today, still counting), highest 9 on Mar 2, 2026.",
+  );
+  // Wider buckets, whose last one holds today too.
+  const ones = (n) => Array(n).fill(1);
+  assert.match(describe(views, ones(99), 99, -1), /last \d+ \(this week, still/);
+  assert.match(describe(views, ones(400), 400, -1), /last \d+ \(this month, still/);
+  // Nothing read today: the last value is a finished day's.
+  assert.match(describe(views, [8, 9, null], 3, 7), /last 9, highest/);
+  // A running total is not a count of today.
+  const stars = { source: "stars", label: "Stars", mode: "last" };
+  assert.match(describe(stars, [8, 9, 9], 3, 7), /last 9, highest/);
+});
 
 test("compactTick never prints one label on two gridlines", () => {
   const axis = (from, step) => {
