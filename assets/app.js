@@ -1682,6 +1682,16 @@
             type: "category",
             grid: { display: false },
             border: { display: false },
+            // Room for a whole marker over the last column (`DOT_PX` and its
+            // ring), which could sit a pixel from the canvas edge. Not
+            // `layout.padding`: that also moved the legend, and the plots
+            // that have the room already.
+            afterFit: function (scale) {
+              var halfColumn = scale.options.offset
+                ? scale.width / scale.getLabels().length / 2
+                : 0;
+              scale.paddingRight = Math.max(scale.paddingRight, 5 - halfColumn);
+            },
             // Horizontal ticks only — a tilted date is harder to read than a
             // sparser axis. The padding is what buys the sparseness: a bare
             // `autoSkip` packs date labels shoulder to shoulder in a
