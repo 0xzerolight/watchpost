@@ -17,6 +17,7 @@ use chrono_tz::Tz;
 use maud::{Html, html};
 use serde::Serialize;
 
+use crate::charts::OptionalChart;
 use crate::routes::html::{
     ALL_DAYS, Notice, PERIOD_COUNT, PERIODS, Placement, announced, date_stamp, delta_badge,
     empty_row, empty_state, error_glyph, field, field_compact, figure, grouped, json_script,
@@ -63,14 +64,16 @@ pub struct ChartPayload {
     pub series: ChartSeries,
 }
 
-/// The seven plotted series. `None` is a genuine "not observed" gap the client
-/// renders as a break (`spanGaps: false`); it is never a stand-in for zero.
+/// The plotted series. `None` in a series is a genuine "not observed" gap the
+/// client renders as a break (`spanGaps: false`); it is never a stand-in for
+/// zero. The last four are [`OptionalChart`]s: there, `None` in place of the
+/// whole series means the chart is switched off, and the island omits its key.
 ///
 /// Field names are the wire contract with `CHART_SPECS` in `assets/app.js` —
 /// renaming one here silently empties a chart there. A new series needs a
-/// field here, a place in `cards()` and a dataset in `CHART_SPECS`; a new
-/// canvas id also needs its own arm in `KpiData::figures` and in
-/// [`ChartSeries::primary`].
+/// field here, a place in `cards()` or `more_cards()` and a dataset in
+/// `CHART_SPECS`; a new canvas id also needs its own arm in
+/// `KpiData::figures` and in [`ChartSeries::primary`].
 #[derive(Debug, Serialize)]
 pub struct ChartSeries {
     pub stars: Vec<Option<i64>>,
@@ -80,17 +83,28 @@ pub struct ChartSeries {
     pub clones_uniques: Vec<Option<i64>>,
     pub downloads_total: Vec<Option<i64>>,
     pub pulls_total: Vec<Option<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forks: Option<Vec<Option<i64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watchers: Option<Vec<Option<i64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issues: Option<Vec<Option<i64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prs: Option<Vec<Option<i64>>>,
 }
+
+/// One chart card: title, canvas id, and whether any of its series was ever
+/// observed.
+type Card = (&'static str, &'static str, bool);
 
 impl ChartSeries {
     fn observed(series: &[&[Option<i64>]]) -> bool {
         series.iter().any(|s| s.iter().any(|v| v.is_some()))
     }
 
-    /// The chart cards in render order: title, canvas id, and whether any of
-    /// the card's series was ever observed. A card with nothing observed is
+    /// The main chart cards in render order. A card with nothing observed is
     /// not rendered at all — a blank axis-less pane says nothing.
-    fn cards(&self) -> [(&'static str, &'static str, bool); 5] {
+    fn cards(&self) -> [Card; 5] {
         [
             ("Stars", "chart_stars", Self::observed(&[&self.stars])),
             (
@@ -116,22 +130,45 @@ impl ChartSeries {
         ]
     }
 
+    /// The [`OptionalChart`] cards, which get a quieter row of their own under
+    /// the main one: nine equal tiles would bury the figures people come for.
+    /// One that is switched off is as absent as one never observed.
+    fn more_cards(&self) -> [Card; 4] {
+        let card = |chart: OptionalChart, canvas_id, series: &Option<Vec<Option<i64>>>| {
+            let observed = series.as_deref().is_some_and(|s| Self::observed(&[s]));
+            (chart.label(), canvas_id, observed)
+        };
+        [
+            card(OptionalChart::Forks, "chart_forks", &self.forks),
+            card(OptionalChart::Watchers, "chart_watchers", &self.watchers),
+            card(OptionalChart::Issues, "chart_issues", &self.issues),
+            card(OptionalChart::Prs, "chart_prs", &self.prs),
+        ]
+    }
+
+    /// Every card the page renders, main row first.
+    fn observed_cards(&self) -> impl Iterator<Item = Card> {
+        self.cards()
+            .into_iter()
+            .chain(self.more_cards())
+            .filter(|&(_, _, observed)| observed)
+    }
+
     /// Whether any day of any series was actually observed.
     ///
     /// `labels` cannot answer this: the window is floored at a month, so a repo
     /// that has never been synced still gets thirty labelled days of nothing.
     /// Only a `Some` anywhere means there is something to plot.
     fn any_observed(&self) -> bool {
-        self.cards().iter().any(|&(_, _, observed)| observed)
+        self.observed_cards().next().is_some()
     }
 
     /// The default hero panel: the first observed card in render order, which
     /// starts at Stars. `None` with nothing observed — the section renders an
     /// empty state instead.
     fn default_canvas(&self) -> Option<&'static str> {
-        self.cards()
-            .into_iter()
-            .find(|&(_, _, observed)| observed)
+        self.observed_cards()
+            .next()
             .map(|(_, canvas_id, _)| canvas_id)
     }
 
@@ -143,6 +180,10 @@ impl ChartSeries {
             "chart_clones" => &self.clones_count,
             "chart_downloads" => &self.downloads_total,
             "chart_pulls" => &self.pulls_total,
+            "chart_forks" => self.forks.as_deref().unwrap_or_default(),
+            "chart_watchers" => self.watchers.as_deref().unwrap_or_default(),
+            "chart_issues" => self.issues.as_deref().unwrap_or_default(),
+            "chart_prs" => self.prs.as_deref().unwrap_or_default(),
             _ => &self.stars,
         }
     }
@@ -179,6 +220,33 @@ pub struct KpiData {
     pub downloads_removed: [Option<i64>; PERIOD_COUNT],
     pub pulls_level: Option<i64>,
     pub pulls_delta: [Option<i64>; PERIOD_COUNT],
+    pub forks: LevelFigures,
+    pub watchers: LevelFigures,
+    pub issues: LevelFigures,
+    pub prs: LevelFigures,
+}
+
+/// An optional tile's figures: the newest reading and its growth per period.
+#[derive(Debug)]
+pub struct LevelFigures {
+    pub level: Option<i64>,
+    pub growth: [Option<i64>; PERIOD_COUNT],
+}
+
+impl LevelFigures {
+    /// Of a chart that is switched off there is no series, no tile and so
+    /// nothing that reads these: every figure is `None`.
+    fn of(series: Option<&[Option<i64>]>) -> LevelFigures {
+        let series = series.unwrap_or_default();
+        LevelFigures {
+            level: last_observed(series),
+            growth: growth_per_period(series),
+        }
+    }
+
+    fn figures(&self) -> (KpiValue<'_>, Option<&[Option<i64>; PERIOD_COUNT]>) {
+        (KpiValue::Level(self.level), Some(&self.growth))
+    }
 }
 
 impl KpiData {
@@ -202,6 +270,10 @@ impl KpiData {
             downloads_removed: downloads_removed(&series.downloads_total, downloads_gained),
             pulls_level: last_observed(&series.pulls_total),
             pulls_delta: growth_per_period(&series.pulls_total),
+            forks: LevelFigures::of(series.forks.as_deref()),
+            watchers: LevelFigures::of(series.watchers.as_deref()),
+            issues: LevelFigures::of(series.issues.as_deref()),
+            prs: LevelFigures::of(series.prs.as_deref()),
         }
     }
 
@@ -216,8 +288,12 @@ impl KpiData {
                 Some(&self.downloads_delta),
             ),
             "chart_pulls" => (KpiValue::Level(self.pulls_level), Some(&self.pulls_delta)),
-            // `chart_stars`, and the arm the compiler wants: `cards()` is the
-            // only caller and names exactly the five ids above.
+            "chart_forks" => self.forks.figures(),
+            "chart_watchers" => self.watchers.figures(),
+            "chart_issues" => self.issues.figures(),
+            "chart_prs" => self.prs.figures(),
+            // `chart_stars`, and the arm the compiler wants: the callers pass
+            // only ids from `cards()` and `more_cards()`.
             _ => (KpiValue::Level(self.stars_level), Some(&self.stars_growth)),
         }
     }
@@ -813,19 +889,35 @@ fn charts_section(view: &RepoView) -> Html {
 /// One tile per observed metric. Buttons, not links: a tile navigates
 /// nowhere; it presses, and the pressed tile is the one whose hero panel is
 /// showing.
+///
+/// Two groups, and a group with no tile in it is not rendered: the main
+/// metrics, then a compact row for whichever optional ones are switched on.
+/// Folding the second row into a closed `<details>` was rejected. It would hide
+/// the figures as well as the charts, and a reader who does not want them has
+/// a switch that removes them for good.
 fn kpi_row(view: &RepoView, default_id: &str) -> Html {
-    let days = view.payload.days;
-    let (labels, series) = (&view.payload.labels, &view.payload.series);
+    let series = &view.payload.series;
     html! {
-        div class="wp-kpis" role="group" aria-label="Metrics" {
-            @for (title, canvas_id, observed) in series.cards() {
+        (kpi_group(view, "Metrics", "wp-kpis", &series.cards(), default_id))
+        (kpi_group(view, "More metrics", "wp-kpis wp-kpis-more", &series.more_cards(), default_id))
+    }
+}
+
+fn kpi_group(view: &RepoView, name: &str, class: &str, cards: &[Card], default_id: &str) -> Html {
+    let (labels, series) = (&view.payload.labels, &view.payload.series);
+    if !cards.iter().any(|&(_, _, observed)| observed) {
+        return html! {};
+    }
+    html! {
+        div class=(class) role="group" aria-label=(name) {
+            @for &(title, canvas_id, observed) in cards {
                 @if observed {
                     (kpi_tile(
                         title,
                         canvas_id,
                         view.kpis,
                         first_observed(labels, series.primary(canvas_id)),
-                        days,
+                        view.payload.days,
                         canvas_id == default_id,
                     ))
                 }
@@ -847,6 +939,10 @@ fn kpi_row(view: &RepoView, default_id: &str) -> Html {
 /// change (+18). It names the window ("in 30 days") or, at All, where the
 /// series starts ("since Feb 12"). A window with nothing observed gets an
 /// empty caption rather than one vouching for a dash.
+///
+/// Open issues and open PRs are backlogs, where more is neither good nor bad,
+/// so `wp-kpi-neutral` keeps their change in plain ink rather than in the green
+/// and red the other tiles use.
 fn kpi_tile(
     title: &str,
     canvas_id: &str,
@@ -863,8 +959,12 @@ fn kpi_tile(
         (KpiValue::PerPeriod(values), None) => values,
         (KpiValue::Level(_), None) => &[None; PERIOD_COUNT],
     };
+    let class = match canvas_id {
+        "chart_issues" | "chart_prs" => "wp-kpi wp-kpi-neutral",
+        _ => "wp-kpi",
+    };
     html! {
-        button type="button" class="wp-kpi" data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
+        button type="button" class=(class) data-kpi-tile=(canvas_id) aria-pressed=(pressed) {
             span class="wp-kpi-label wp-muted wp-small" { (title) }
             strong class="wp-kpi-value" {
                 @match value {
@@ -923,11 +1023,9 @@ pub(super) fn kpi_caption(
 /// re-measures on reveal.
 fn hero_charts(series: &ChartSeries, default_id: &str) -> Html {
     html! {
-        @for (title, canvas_id, observed) in series.cards() {
-            @if observed {
-                div class="wp-hero-chart" data-kpi-panel=(canvas_id) hidden[canvas_id != default_id] {
-                    canvas id=(canvas_id) role="img" aria-label=(format!("{title} over time")) {}
-                }
+        @for (title, canvas_id, _) in series.observed_cards() {
+            div class="wp-hero-chart" data-kpi-panel=(canvas_id) hidden[canvas_id != default_id] {
+                canvas id=(canvas_id) role="img" aria-label=(format!("{title} over time")) {}
             }
         }
     }
@@ -2114,6 +2212,10 @@ mod tests {
                 clones_uniques: vec![None],
                 downloads_total: vec![None],
                 pulls_total: vec![None],
+                forks: Some(vec![None]),
+                watchers: Some(vec![None]),
+                issues: Some(vec![None]),
+                prs: Some(vec![None]),
             },
         }
     }
@@ -2306,6 +2408,10 @@ mod tests {
             clones_uniques: vec![None; 10],
             downloads_total: vec![None; 10],
             pulls_total: vec![None; 10],
+            forks: None,
+            watchers: None,
+            issues: None,
+            prs: None,
         };
         let kpis = KpiData::of(&payload.series, &[]);
         let repo = repo();
@@ -2455,6 +2561,83 @@ mod tests {
             "chart_pulls",
         ] {
             assert!(!out.contains(canvas), "{canvas} must be hidden: {out}");
+        }
+    }
+
+    /// Four more headline tiles would bury the main ones, so the optional
+    /// metrics sit in a group of their own after them.
+    #[test]
+    fn the_optional_metrics_get_a_row_of_their_own_after_the_main_one() {
+        let mut payload = payload(-1, Some(3));
+        payload.series.forks = Some(vec![Some(4)]);
+        payload.series.issues = Some(vec![Some(0)]);
+        let kpis = KpiData::of(&payload.series, &[]);
+        let repo = repo();
+        let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
+
+        let more = at(
+            &out,
+            r#"<div class="wp-kpis wp-kpis-more" role="group" aria-label="More metrics">"#,
+        );
+        assert!(at(&out, r#"data-kpi-tile="chart_stars""#) < more, "{out}");
+        assert!(at(&out, r#"data-kpi-tile="chart_forks""#) > more, "{out}");
+        assert!(
+            out.contains(r#"<canvas id="chart_forks" role="img" aria-label="Forks over time">"#),
+            "{out}"
+        );
+        // An observed zero is a reading and gets its tile; nothing observed
+        // gets none.
+        assert!(
+            out.contains(
+                r#"<span class="wp-kpi-label wp-muted wp-small">Open issues</span><strong class="wp-kpi-value">0</strong>"#
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("chart_watchers"), "{out}");
+        assert!(!out.contains("chart_prs"), "{out}");
+    }
+
+    /// With every optional chart off there is no second row, not an empty one,
+    /// and the island does not name them.
+    #[test]
+    fn switched_off_charts_leave_no_trace_in_the_section() {
+        let mut payload = payload(-1, Some(3));
+        payload.series.forks = None;
+        payload.series.watchers = None;
+        payload.series.issues = None;
+        payload.series.prs = None;
+        let kpis = KpiData::of(&payload.series, &[]);
+        let repo = repo();
+        let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
+
+        for trace in ["wp-kpis-more", "forks", "watchers", "issues", "prs"] {
+            assert!(!out.contains(trace), "{trace}: {out}");
+        }
+        assert!(out.contains("chart_stars"), "{out}");
+    }
+
+    /// More open issues is not good news, so those tiles opt out of the green
+    /// and red; forks and watchers keep them.
+    #[test]
+    fn open_issues_and_prs_change_in_neutral_ink() {
+        let mut payload = payload(7, Some(3));
+        payload.series.forks = Some(vec![Some(4)]);
+        payload.series.watchers = Some(vec![Some(4)]);
+        payload.series.issues = Some(vec![Some(4)]);
+        payload.series.prs = Some(vec![Some(4)]);
+        let kpis = KpiData::of(&payload.series, &[]);
+        let repo = repo();
+        let out = charts_section(&chart_view(&payload, &kpis, &repo)).into_string();
+        for (id, class) in [
+            ("chart_forks", "wp-kpi"),
+            ("chart_watchers", "wp-kpi"),
+            ("chart_issues", "wp-kpi wp-kpi-neutral"),
+            ("chart_prs", "wp-kpi wp-kpi-neutral"),
+        ] {
+            assert!(
+                out.contains(&format!(r#"class="{class}" data-kpi-tile="{id}""#)),
+                "{id}: {out}"
+            );
         }
     }
 

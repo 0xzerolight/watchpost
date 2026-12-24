@@ -1205,7 +1205,7 @@
    * The repo charts, as data.
    *
    * Each `source` is a field of `ChartSeries` and each `canvasId` one of its
-   * `cards()` (src/routes/html/repo.rs). Rename either side alone and the
+   * `cards()` or `more_cards()` (src/routes/html/repo.rs). Rename either side alone and the
    * chart comes up empty with no error.
    *
    * These are descriptors and nothing here is ever written to. Chart.js owns
@@ -1218,9 +1218,11 @@
    *
    *   - `zeroBased` follows what the series measures. Stars and total
    *     downloads are running totals, and their axis reads better tight around
-   *     the curve than anchored at a zero the data never visits; views and
-   *     clones are counts per bucket, where a floating zero would exaggerate
-   *     every wobble.
+   *     the curve than anchored at a zero the data never visits, and forks
+   *     move the same way. Views and clones are counts per bucket, where a
+   *     floating zero would exaggerate every wobble. Watchers, open issues
+   *     and open PRs are small levels that fall as well as rise: off a tight
+   *     axis, four watchers becoming three drew as a drop to the floor.
    *   - `mode` is the roll-up `agg` applies once a bucket is wider than a day,
    *     and it is a property of the series rather than of the chart: a
    *     carried-forward total takes its last observation, a count sums, and
@@ -1242,6 +1244,8 @@
    *     and green, which mean down and up in the deltas. Slot 0 is the
    *     series' alone: `kindSlot` and `kind_class` hash kinds onto slots 1 to
    *     7, so no marker or chip wears the series blue.
+   *     Open issues and open PRs are the exception: they wear muted ink,
+   *     because more of either is neither good nor bad.
    *   - `secondary` marks the companion line (uniques beside its count). It
    *     is muted ink and thinner, so the legend tells the two apart by weight
    *     and tone rather than by a second hue.
@@ -1333,6 +1337,64 @@
           label: "Container pulls",
           mode: "last",
           cssVar: "--wp-marker-0",
+          area: true,
+        },
+      ],
+    },
+    // The optional charts (src/charts.rs). A switched-off one has neither a
+    // canvas nor a series on the page, and falls out here like any absent one.
+    {
+      canvasId: "chart_forks",
+      type: "line",
+      zeroBased: false,
+      datasets: [
+        {
+          source: "forks",
+          label: "Forks",
+          mode: "last",
+          cssVar: "--wp-marker-0",
+          area: true,
+        },
+      ],
+    },
+    {
+      canvasId: "chart_watchers",
+      type: "line",
+      zeroBased: true,
+      datasets: [
+        {
+          source: "watchers",
+          label: "Watchers",
+          mode: "last",
+          cssVar: "--wp-marker-0",
+          area: true,
+        },
+      ],
+    },
+    {
+      canvasId: "chart_issues",
+      type: "line",
+      zeroBased: true,
+      datasets: [
+        {
+          source: "issues",
+          label: "Open issues",
+          mode: "last",
+          cssVar: "--wp-chart-tick",
+          area: true,
+        },
+      ],
+    },
+    {
+      canvasId: "chart_prs",
+      type: "line",
+      zeroBased: true,
+      datasets: [
+        {
+          source: "prs",
+          label: "Open PRs",
+          mode: "last",
+          cssVar: "--wp-chart-tick",
           area: true,
         },
       ],
@@ -1771,8 +1833,8 @@
    *
    * Named for the repo page because that is where it started; the analytics
    * page ships the same island shape on one of the same canvas ids, which is
-   * what lets one function serve both. `CHART_SPECS` names seven series across
-   * five canvases, and a page that ships fewer of either gets exactly the ones
+   * what lets one function serve both. `CHART_SPECS` names eleven series across
+   * nine canvases, and a page that ships fewer of either gets exactly the ones
    * it has: `syncChart` skips a canvas it cannot find, and `computeView` rolls
    * a series that is not in the payload up to nulls.
    *
@@ -3107,4 +3169,26 @@
     showToast: showToast,
     hideToast: hideToast,
   };
+
+  // For tests/js only: a browser has no `module`.
+  if (typeof module !== "undefined") {
+    module.exports = {
+      agg: agg,
+      bucketCoverage: bucketCoverage,
+      bucketize: bucketize,
+      calendarSpan: calendarSpan,
+      compactTick: compactTick,
+      computeView: computeView,
+      countObserved: countObserved,
+      fmtUtc: fmtUtc,
+      getBucketKind: getBucketKind,
+      isoMonday: isoMonday,
+      kindSlot: kindSlot,
+      normalisePeriod: normalisePeriod,
+      parseUtc: parseUtc,
+      shortTick: shortTick,
+      strandedPointRadius: strandedPointRadius,
+      tail: tail,
+    };
+  }
 })();

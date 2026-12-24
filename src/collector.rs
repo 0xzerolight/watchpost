@@ -20,10 +20,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use rusqlite::Connection;
 use tracing::{debug, info, warn};
 
 use crate::db::queries;
-use crate::errors::{AppError, GhError};
+use crate::errors::{AppError, DbError, GhError};
 use crate::gh_client::{GhClient, GhStar};
 use crate::ratelimit::repo_backoff;
 use crate::state::{AppState, CycleAbort, SyncStatus, lock_recover};
@@ -115,21 +116,16 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
     if let Err(e) = &discovery
         && let Some(abort) = cycle_abort(e)
     {
-        if token_replaced(&state, &gh, e) {
-            report.aborted = Some(CycleAbort::TokenReplaced);
-        } else {
-            stop_cycle(&state, &mut report, e, abort, &tracked).await;
-        }
+        stop_syncing(&state, &gh, &mut report, e, abort, &tracked).await;
         finish(&state, &report, failed);
         return report;
     }
 
-    let mut skipped: Vec<i64> = Vec::new();
+    let mut synced: Vec<i64> = Vec::new();
     for (i, repo) in tracked.iter().enumerate() {
         if in_backoff(repo) {
             info!(repo = %repo.name, "skipped: in backoff");
             report.repos_skipped += 1;
-            skipped.push(repo.id);
             continue;
         }
         // Read per repo, not once per cycle: a long cycle can cross midnight,
@@ -146,6 +142,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                     warn!(repo = %repo.name, error = %e, "recording sync success failed");
                 }
                 report.repos_ok += 1;
+                synced.push(repo.id);
             }
             Ok(Some(partial)) => {
                 // Data landed, so the repo is healthy enough to retry next
@@ -154,26 +151,21 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 // with one permanently broken endpoint would otherwise walk its
                 // streak to the 24h cap and take its first real failure there.
                 record_partial(&state, repo, &partial).await;
+                synced.push(repo.id);
                 report.repos_failed += 1;
                 failed.push((repo.name.clone(), partial));
             }
             Err(e) => {
-                // Before anything is written: saving the token has just ended
-                // every backoff, and `repo` still holds the streak from before.
-                if token_replaced(&state, &gh, &e) {
-                    report.aborted = Some(CycleAbort::TokenReplaced);
-                    break;
-                }
                 // Not this repo's failure: stop rather than blaming (and
                 // backing off) it and every repo after it. A network error
                 // counts only here, where it means no endpoint could be
                 // reached; one that timed out alone is a partial sync.
-                if let AppError::Gh(gh) = &e
-                    && let Some(abort) = cycle_abort(gh).or_else(|| {
-                        matches!(gh, GhError::Network(_)).then_some(CycleAbort::Unreachable)
+                if let AppError::Gh(cause) = &e
+                    && let Some(abort) = cycle_abort(cause).or_else(|| {
+                        matches!(cause, GhError::Network(_)).then_some(CycleAbort::Unreachable)
                     })
                 {
-                    stop_cycle(&state, &mut report, gh, abort, &tracked[i..]).await;
+                    stop_syncing(&state, &gh, &mut report, cause, abort, &tracked[i..]).await;
                     break;
                 }
                 // `last_error` is rendered in a tooltip and in the sync
@@ -182,8 +174,15 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 let msg = user_message(&e);
                 let streak = u32::try_from(repo.error_streak).unwrap_or(0);
                 let until = (Utc::now() + repo_backoff(streak)).to_rfc3339();
+                let (id, stored) = (repo.id, msg.clone());
+                let charged = charge(&state, &gh, e.to_string(), move |c| {
+                    queries::record_sync_err(c, id, &stored, Some(&until))
+                });
+                if !charged.await {
+                    report.aborted = Some(CycleAbort::TokenReplaced);
+                    break;
+                }
                 warn!(repo = %repo.name, error = %e, "sync failed");
-                record_err(&state, repo, &msg, &until).await;
                 report.repos_failed += 1;
                 failed.push((repo.name.clone(), msg));
             }
@@ -200,11 +199,11 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 
     // Whatever stopped the cycle would fail every backfill request too.
     if report.aborted.is_none()
-        && let Err(e) = backfill_stars(&state, &skipped).await
+        && let Err(e) = backfill_stars(&state, &synced).await
     {
         match cycle_abort(&e) {
             // No repo to note it on: this cycle's syncs are already done.
-            Some(abort) => stop_cycle(&state, &mut report, &e, abort, &[]).await,
+            Some(abort) => stop_cycle(&state, &mut report, &e, abort),
             None => warn!(error = %e, "star backfill failed"),
         }
     }
@@ -301,10 +300,51 @@ fn token_replaced(state: &AppState, gh: &Arc<GhClient>, e: &dyn std::fmt::Displa
     replaced
 }
 
+/// Run `write`, which records the failure `detail` on the repos it hit, unless
+/// a new token has replaced `gh` ([`token_replaced`]). `false` means it was
+/// replaced and nothing was written.
+///
+/// Asked inside the database call, where saving a token cannot come in between:
+/// [`apply_token`](crate::routes::setup::apply_token) clears the backoffs and
+/// installs its client within one call too. Asking before the call would let a
+/// token saved while this one waits its turn inherit the old one's failure.
+async fn charge(
+    state: &Arc<AppState>,
+    gh: &Arc<GhClient>,
+    detail: String,
+    write: impl FnOnce(&mut Connection) -> Result<(), DbError> + Send + 'static,
+) -> bool {
+    let (app, used) = (Arc::clone(state), Arc::clone(gh));
+    let charged = state
+        .db
+        .call(move |c| {
+            if token_replaced(&app, &used, &detail) {
+                return Ok(false);
+            }
+            write(c)?;
+            Ok(true)
+        })
+        .await;
+    charged.unwrap_or_else(|e| {
+        warn!(error = %e, "recording the sync failure failed");
+        true
+    })
+}
+
 /// Stop the cycle over a failure every repo would share.
 ///
 /// Only a rate limit closes the gate: it names the moment requests work again.
 /// A token or a network can be back at any time, so the next cycle just tries.
+fn stop_cycle(state: &AppState, report: &mut CycleReport, e: &GhError, abort: CycleAbort) {
+    warn!(error = %e, reason = ?abort, "aborting cycle");
+    report.aborted = Some(abort);
+    if let CycleAbort::RateLimited { until } = abort {
+        state.gate.block_until(until);
+    }
+}
+
+/// [`stop_cycle`] while repos are still waiting for their sync, unless the
+/// failure was a replaced token's ([`charge`]).
 ///
 /// `unsynced` are the tracked repos this cycle will now not reach, the one that
 /// met the failure included. For anything but a rate limit each gets the reason
@@ -312,39 +352,35 @@ fn token_replaced(state: &AppState, gh: &Arc<GhClient>, e: &dyn std::fmt::Displa
 /// without it a dead token would leave every page looking healthy. Repos in
 /// backoff keep the error that put them there: this cycle would have passed
 /// them over anyway.
-async fn stop_cycle(
-    state: &AppState,
+async fn stop_syncing(
+    state: &Arc<AppState>,
+    gh: &Arc<GhClient>,
     report: &mut CycleReport,
     e: &GhError,
     abort: CycleAbort,
     unsynced: &[RepoRow],
 ) {
-    warn!(error = %e, reason = ?abort, "aborting cycle");
-    report.aborted = Some(abort);
-    if let CycleAbort::RateLimited { until } = abort {
-        state.gate.block_until(until);
-        return;
-    }
-
-    let ids: Vec<i64> = unsynced
-        .iter()
-        .filter(|r| !in_backoff(r))
-        .map(|r| r.id)
-        .collect();
+    let ids: Vec<i64> = match abort {
+        CycleAbort::RateLimited { .. } => Vec::new(),
+        _ => unsynced
+            .iter()
+            .filter(|r| !in_backoff(r))
+            .map(|r| r.id)
+            .collect(),
+    };
     let msg = e.user_message();
-    let noted = state
-        .db
-        .call(move |c| {
-            let tx = c.transaction()?;
-            for id in ids {
-                queries::record_sync_aborted(&tx, id, &msg)?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-        .await;
-    if let Err(e) = noted {
-        warn!(error = %e, "recording the aborted cycle failed");
+    let charged = charge(state, gh, e.to_string(), move |c| {
+        let tx = c.transaction()?;
+        for id in ids {
+            queries::record_sync_aborted(&tx, id, &msg)?;
+        }
+        tx.commit()?;
+        Ok(())
+    });
+    if charged.await {
+        stop_cycle(state, report, e, abort);
+    } else {
+        report.aborted = Some(CycleAbort::TokenReplaced);
     }
 }
 
@@ -543,10 +579,10 @@ fn user_message(e: &AppError) -> String {
 }
 
 /// Backfill full star history for repos that have never had it, spending at
-/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them. `skipped` are
-/// the repos this cycle passed over, which are passed over here too.
-pub async fn backfill_stars(state: &AppState, skipped: &[i64]) -> Result<(), GhError> {
-    backfill_stars_with_budget(state, STAR_PAGE_BUDGET, skipped).await
+/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them. `synced` are
+/// the repos this cycle has synced, and the only ones touched here.
+pub async fn backfill_stars(state: &AppState, synced: &[i64]) -> Result<(), GhError> {
+    backfill_stars_with_budget(state, STAR_PAGE_BUDGET, synced).await
 }
 
 /// [`backfill_stars`] with an explicit page budget (tests inject a small one).
@@ -559,7 +595,7 @@ pub async fn backfill_stars(state: &AppState, skipped: &[i64]) -> Result<(), GhE
 pub async fn backfill_stars_with_budget(
     state: &AppState,
     budget: u32,
-    skipped: &[i64],
+    synced: &[i64],
 ) -> Result<(), GhError> {
     // Reached directly from the tests as well as from a cycle, so it resolves
     // the client itself rather than taking one: an unconfigured install has
@@ -585,10 +621,10 @@ pub async fn backfill_stars_with_budget(
         // Only a repo this cycle has synced. This call goes by name, and only a
         // sync notices that GitHub has given the name to another repo
         // ([`GhError::NameReused`]); `stars_synced` would make the stranger's
-        // history final. The rows were read after the syncs, so a repo whose
-        // sync has just failed is in backoff here. One the cycle skipped may no
-        // longer be, because its backoff can end in between; hence `skipped`.
-        if skipped.contains(&repo.id) || in_backoff(&repo) {
+        // history final. The rows alone cannot tell: a repo ticked in Settings
+        // while the cycle ran looks new rather than unsynced, and one the cycle
+        // skipped can be out of its backoff by now.
+        if !synced.contains(&repo.id) {
             continue;
         }
         let mut running = 0i64;
@@ -693,18 +729,6 @@ async fn record_partial(state: &AppState, repo: &RepoRow, msg: &str) {
         .await
     {
         warn!(repo = %repo.name, error = %e, "recording partial sync failed");
-    }
-}
-
-async fn record_err(state: &AppState, repo: &RepoRow, msg: &str, backoff_until: &str) {
-    let (id, msg_owned) = (repo.id, msg.to_string());
-    let backoff = backoff_until.to_string();
-    if let Err(e) = state
-        .db
-        .call(move |c| queries::record_sync_err(c, id, &msg_owned, Some(&backoff)))
-        .await
-    {
-        warn!(repo = %repo.name, error = %e, "recording sync error failed");
     }
 }
 

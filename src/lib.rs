@@ -3,6 +3,7 @@
 //! compilation of each module (one set of nominal types shared by the
 //! bin, unit tests, and integration tests).
 
+pub mod charts;
 pub mod collector;
 pub mod config;
 pub mod csrf;

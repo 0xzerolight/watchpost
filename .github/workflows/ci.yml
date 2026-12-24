@@ -100,18 +100,36 @@ jobs:
         if: failure()
         run: docker logs watchpost
 
+  # The runner image ships shellcheck and Node; `make ci` needs neither.
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh docker-entrypoint.sh
+
+      # One file per call: node checks only the first it is given.
+      - name: node --check
+        run: for f in assets/*.js; do node --check "$f"; done
+
+      - name: node --test
+        run: node --test tests/js/*.test.js
+
   audit:
-    # On a schedule the action opens issues instead of failing, and
     # security-relock.yml already audits daily.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v7
 
-      # v2.0.0, not v2: upstream publishes no floating major tag, only a branch.
-      - uses: rustsec/audit-check@v2.0.0
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+
+      # Fails on a vulnerability. Unmaintained, unsound and yanked crates only warn.
+      - run: cargo audit
