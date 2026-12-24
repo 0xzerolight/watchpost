@@ -25,7 +25,7 @@ use watchpost::config::{Config, TokenSource};
 use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
-use watchpost::state::{AppState, SyncStatus};
+use watchpost::state::{AppState, CycleAbort, SyncStatus};
 use watchpost::types::GhRepo;
 
 const REPO_A: &str = "octo/aaa";
@@ -904,16 +904,19 @@ async fn only_the_poll_that_finds_the_sync_finished_asks_for_a_fresh_picker() {
     let running = h.get("/sync/status").await;
     assert!(running.headers().get("hx-trigger").is_none());
 
-    *h.state.sync.lock().unwrap() = SyncStatus::Done {
-        finished: chrono::Utc::now(),
-        ok: 0,
-        failed: Vec::new(),
-        skipped: 0,
-        tracked: 0,
-        aborted: None,
-    };
-    let done = h.get("/sync/status").await;
-    assert_eq!(done.headers()["hx-trigger"], "wp-synced");
+    // A cycle that stopped early has changed rows too.
+    for aborted in [None, Some(CycleAbort::TokenRejected)] {
+        *h.state.sync.lock().unwrap() = SyncStatus::Done {
+            finished: chrono::Utc::now(),
+            ok: 0,
+            failed: Vec::new(),
+            skipped: 0,
+            tracked: 0,
+            aborted,
+        };
+        let done = h.get("/sync/status").await;
+        assert_eq!(done.headers()["hx-trigger"], "wp-synced", "{aborted:?}");
+    }
 
     // What app.js then asks for is the picker alone.
     h.seed(ID_A, REPO_A, false).await;
