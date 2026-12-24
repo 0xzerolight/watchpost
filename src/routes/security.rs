@@ -49,6 +49,13 @@ pub(crate) fn is_html(resp: &Response) -> bool {
 
 /// Set the security headers on the response.
 ///
+/// `Vary` names the two request headers that change a body: `accept-encoding`
+/// for compression, and `hx-target` because a page route answers an htmx swap
+/// with one fragment of the page at the page's own URL. Without the second, a
+/// cache may hand that fragment to someone who opened the URL. It is sent on
+/// every response rather than on the routes that branch, so a new fragment
+/// cannot forget it.
+///
 /// `Cache-Control` is the one header that is not unconditional: assets serve
 /// themselves a year of `immutable` and must keep it, so `no-cache` is only
 /// applied to HTML. It is `no-cache` (revalidate) rather than `no-store`
@@ -70,7 +77,10 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("same-origin"),
     );
     headers.insert(COOP, HeaderValue::from_static("same-origin"));
-    headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    headers.insert(
+        header::VARY,
+        HeaderValue::from_static("accept-encoding, hx-target"),
+    );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
