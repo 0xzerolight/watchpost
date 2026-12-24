@@ -1,6 +1,6 @@
 //! CSRF protection: double-submit cookie with a header-only comparison.
 //!
-//! The `wp_csrf` cookie holds 32 random bytes as hex. Every state-changing
+//! The CSRF cookie holds 32 random bytes as hex. Every state-changing
 //! request must echo that exact value back in the `x-csrf-token` header; the
 //! two are compared in constant time. Because the token only ever travels back
 //! in a header (never in a form field), an attacker's cross-site form post
@@ -19,6 +19,14 @@
 //! clear. `Secure` is added only when `x-forwarded-proto` says the browser
 //! spoke HTTPS, because setting it unconditionally would make the cookie
 //! invisible to a plain-HTTP deployment and break every POST there.
+//!
+//! The two schemes use two names, `__Secure-wp_csrf` over HTTPS and `wp_csrf`
+//! otherwise, chosen by [`cookie_name`] alone. An instance is often reachable
+//! both ways on one hostname, and cookies are shared across the schemes: a
+//! browser neither sends a `Secure` cookie over plain HTTP nor lets plain HTTP
+//! overwrite it. Under one name, a single HTTPS visit therefore refused every
+//! plain-HTTP POST for the cookie's whole lifetime. The `__Secure-` prefix also
+//! makes the browser itself refuse that name from an insecure origin.
 //!
 //! Only a cookie shaped like one this module minted (64 lowercase hex) is
 //! honoured. On a safe request anything else is replaced, on an unsafe one it
@@ -48,8 +56,10 @@ use subtle::ConstantTimeEq;
 use crate::errors::AppError;
 use crate::routes::security::is_html;
 
-/// Name of the double-submit cookie.
+/// Name of the double-submit cookie when the browser spoke plain HTTP.
 pub const CSRF_COOKIE: &str = "wp_csrf";
+/// Name of the double-submit cookie when the browser spoke HTTPS.
+pub const SECURE_CSRF_COOKIE: &str = "__Secure-wp_csrf";
 /// Header that must echo the cookie value on unsafe methods.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 /// Cookie lifetime in seconds (30 days).
@@ -58,7 +68,7 @@ const COOKIE_MAX_AGE: u32 = 2_592_000;
 /// The CSRF token for the current request.
 ///
 /// Extracted from the request extensions (set by [`csrf_middleware`] on a
-/// first visit), falling back to the `wp_csrf` cookie. If neither is present —
+/// first visit), falling back to the CSRF cookie. If neither is present —
 /// only possible when the middleware is not layered on the router — the token
 /// is the empty string, which no unsafe request can validate against.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +85,7 @@ where
             return Ok(token.clone());
         }
         Ok(CsrfToken(
-            cookie_value(&parts.headers, CSRF_COOKIE)
+            cookie_value(&parts.headers, cookie_name(&parts.headers))
                 .unwrap_or_default()
                 .to_owned(),
         ))
@@ -84,8 +94,8 @@ where
 
 /// Read one cookie out of the `cookie` header(s).
 ///
-/// Hand-rolled rather than pulling in a cookie crate: watchpost sets exactly
-/// one cookie and never needs attribute parsing, quoting, or signing.
+/// Hand-rolled rather than pulling in a cookie crate: watchpost sets one cookie
+/// per response at most and never needs attribute parsing, quoting, or signing.
 fn cookie_value<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
     headers
         .get_all(header::COOKIE)
@@ -119,6 +129,19 @@ fn forwarded_https(headers: &HeaderMap) -> bool {
         .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
+/// The CSRF cookie's name for this request's scheme.
+///
+/// Reading and writing both ask here, so the cookie a page sets is always the
+/// one its POST is checked against. Accepting either name on the read path was
+/// rejected: over HTTPS it would honour a `wp_csrf` planted from plain HTTP.
+fn cookie_name(headers: &HeaderMap) -> &'static str {
+    if forwarded_https(headers) {
+        SECURE_CSRF_COOKIE
+    } else {
+        CSRF_COOKIE
+    }
+}
+
 /// 32 bytes of OS randomness as lowercase hex (64 chars).
 fn generate_token() -> String {
     let mut bytes = [0u8; 32];
@@ -132,6 +155,7 @@ fn generate_token() -> String {
 /// Double-submit CSRF middleware, layered on the whole router.
 pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    let name = cookie_name(req.headers());
 
     if !safe {
         // Unsafe method: both halves must be present and identical, and the
@@ -141,7 +165,7 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
             .get(CSRF_HEADER)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        let stored = cookie_value(req.headers(), CSRF_COOKIE).unwrap_or_default();
+        let stored = cookie_value(req.headers(), name).unwrap_or_default();
         // A cookie this server never minted is not a secret, so echoing it back
         // proves nothing; `ct_eq` on slices is length-aware and short-circuit
         // free, and a well-formed `stored` forces `sent` to match it exactly.
@@ -156,7 +180,7 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
 
     // A malformed cookie is treated as no cookie at all: it is overwritten here
     // rather than carried forward, since keeping it would 403 every POST.
-    if let Some(existing) = cookie_value(req.headers(), CSRF_COOKIE)
+    if let Some(existing) = cookie_value(req.headers(), name)
         .filter(|value| is_token_format(value))
         .map(str::to_owned)
     {
@@ -164,16 +188,14 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
         return next.run(req).await;
     }
 
-    let secure = forwarded_https(req.headers());
     let token = generate_token();
     req.extensions_mut().insert(CsrfToken(token.clone()));
     let mut resp = next.run(req).await;
     if !is_html(&resp) {
         return resp;
     }
-    let mut cookie =
-        format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}");
-    if secure {
+    let mut cookie = format!("{name}={token}; Path=/; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}");
+    if name == SECURE_CSRF_COOKIE {
         cookie.push_str("; Secure");
     }
     if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -201,8 +223,18 @@ mod tests {
 
     #[test]
     fn cookie_value_ignores_prefix_collisions() {
-        let headers = headers("xwp_csrf=nope; wp_csrf_other=nope2");
+        let headers = headers("xwp_csrf=nope; wp_csrf_other=nope2; __Secure-wp_csrf=nope3");
         assert_eq!(cookie_value(&headers, CSRF_COOKIE), None);
+    }
+
+    #[test]
+    fn each_scheme_has_its_own_cookie_name() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(cookie_name(&headers), "wp_csrf");
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+        assert_eq!(cookie_name(&headers), "wp_csrf");
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(cookie_name(&headers), "__Secure-wp_csrf");
     }
 
     #[test]

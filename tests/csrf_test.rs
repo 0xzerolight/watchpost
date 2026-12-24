@@ -109,13 +109,64 @@ async fn secure_flag_tracks_forwarded_proto() {
     // Plain HTTP — a Secure cookie would simply never come back.
     for proto in [None, Some("http"), Some("http, https")] {
         let cookie = minted_cookie(proto).await;
+        assert!(cookie.starts_with("wp_csrf="), "{proto:?} gave {cookie}");
         assert!(!cookie.contains("Secure"), "{proto:?} gave {cookie}");
     }
     // Only the first hop's scheme counts, and it is matched case-insensitively.
     for proto in [Some("https"), Some("HTTPS"), Some("https, http")] {
         let cookie = minted_cookie(proto).await;
+        // The browser refuses a `__Secure-` name without the attribute.
+        assert!(
+            cookie.starts_with("__Secure-wp_csrf="),
+            "{proto:?} gave {cookie}"
+        );
         assert!(cookie.contains("; Secure"), "{proto:?} gave {cookie}");
     }
+}
+
+/// POST `/act` with the given scheme and `cookie` header, echoing [`TOKEN`].
+async fn post_over(proto: &str, cookie: &str) -> StatusCode {
+    app()
+        .oneshot(
+            Request::post("/act")
+                .header("x-forwarded-proto", proto)
+                .header("cookie", cookie)
+                .header("x-csrf-token", TOKEN)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+/// One hostname reached both ways. The browser will not let a plain-HTTP
+/// response overwrite a `Secure` cookie, so with one shared name a single HTTPS
+/// visit left plain HTTP without a cookie it could ever set.
+#[tokio::test]
+async fn https_and_plain_http_keep_separate_cookies() {
+    assert_eq!(
+        post_over("https", &format!("__Secure-wp_csrf={TOKEN}")).await,
+        StatusCode::OK
+    );
+    // Over HTTPS the browser sends both cookies, and only the secure one counts.
+    assert_eq!(
+        post_over(
+            "https",
+            &format!("wp_csrf={OTHER_TOKEN}; __Secure-wp_csrf={TOKEN}")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_over("http", &format!("wp_csrf={TOKEN}")).await,
+        StatusCode::OK
+    );
+    // A cookie planted over plain HTTP does not authorise an HTTPS request.
+    assert_eq!(
+        post_over("https", &format!("wp_csrf={TOKEN}")).await,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]
