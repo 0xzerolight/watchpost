@@ -26,7 +26,7 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 ## Collection
 
 - The collector runs on whichever schedule resolves first: `WATCHPOST_CRON` (six-field cron, UTC),
-  then the interval saved from the settings page (`5m`–`14d`, swapped into the running scheduler
+  then the interval saved from the settings page (`5m`–`13d`, swapped into the running scheduler
   without a restart), then the default `0 5 * * * *` — hourly at five past. Plus once at startup,
   plus whenever you press **Sync now**.
 - Per tracked repo it calls `repos/{name}`, `/pulls`, `/traffic/views`, `/traffic/clones`,

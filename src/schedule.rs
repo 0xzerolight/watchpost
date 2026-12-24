@@ -36,8 +36,10 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
 ///
 /// GitHub keeps traffic data for fourteen days, so a gap wider than that drops
 /// days permanently — watchpost exists to outlive that window, and a setting
-/// that quietly defeats it is not a setting worth offering.
-pub const MAX_INTERVAL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// that quietly defeats it is not a setting worth offering. The full fourteen
+/// left no slack: a cycle that ran any later than its tick lost a day. Hence
+/// one day less.
+pub const MAX_INTERVAL: Duration = Duration::from_secs(13 * 24 * 60 * 60);
 
 /// Why an interval was rejected. The `Display` text is what the settings page
 /// shows under the field, so each message names the fix rather than the rule.
@@ -49,7 +51,7 @@ pub enum IntervalError {
     BadTerm(String),
     #[error("The shortest interval is 5m.")]
     TooShort,
-    #[error("The longest interval is 14d — GitHub keeps traffic data for 14 days.")]
+    #[error("The longest interval is 13d — GitHub keeps traffic data for 14 days.")]
     TooLong,
 }
 
@@ -379,12 +381,13 @@ mod tests {
     fn bounds_are_rejections_not_clamps() {
         assert_eq!(parse_interval("4m"), Err(IntervalError::TooShort));
         assert_eq!(parse_interval("0m"), Err(IntervalError::TooShort));
-        assert_eq!(parse_interval("15d"), Err(IntervalError::TooLong));
-        assert_eq!(parse_interval("2w 1d"), Err(IntervalError::TooLong));
+        // GitHub's whole window, which leaves a late cycle no slack.
+        assert_eq!(parse_interval("14d"), Err(IntervalError::TooLong));
+        assert_eq!(parse_interval("2w"), Err(IntervalError::TooLong));
         // The edges themselves are legal.
         assert_eq!(parse_interval("5m").unwrap(), MIN_INTERVAL);
-        assert_eq!(parse_interval("14d").unwrap(), MAX_INTERVAL);
-        assert_eq!(parse_interval("2w").unwrap(), MAX_INTERVAL);
+        assert_eq!(parse_interval("13d").unwrap(), MAX_INTERVAL);
+        assert_eq!(parse_interval("1w 6d").unwrap(), MAX_INTERVAL);
     }
 
     /// A number big enough to overflow the seconds arithmetic is over the
@@ -409,7 +412,7 @@ mod tests {
     #[test]
     fn the_error_messages_name_the_fix() {
         assert!(IntervalError::TooShort.to_string().contains("5m"));
-        assert!(IntervalError::TooLong.to_string().contains("14d"));
+        assert!(IntervalError::TooLong.to_string().contains("13d"));
         assert!(
             IntervalError::BadTerm("1y".into())
                 .to_string()
@@ -457,12 +460,15 @@ mod tests {
     }
 
     /// A stored value that no longer parses must not stop collection — the
-    /// same non-fatal treatment a bad WATCHPOST_CRON gets.
+    /// same non-fatal treatment a bad WATCHPOST_CRON gets. `14d` is one: it was
+    /// the longest interval an earlier version accepted.
     #[test]
     fn an_unparseable_stored_interval_falls_back_to_the_default() {
-        let (schedule, source) = resolve_schedule(None, Some("banana"));
-        assert_eq!(schedule, Schedule::Cron(DEFAULT_CRON.into()));
-        assert_eq!(source, ScheduleSource::Default);
+        for stored in ["banana", "14d"] {
+            let (schedule, source) = resolve_schedule(None, Some(stored));
+            assert_eq!(schedule, Schedule::Cron(DEFAULT_CRON.into()), "{stored}");
+            assert_eq!(source, ScheduleSource::Default, "{stored}");
+        }
     }
 
     /// A bad expression in the environment still reports Env: the panel has to

@@ -309,7 +309,7 @@ fn schedule_form(view: &ScheduleView) -> Html {
             }))
             small id="settings-interval-hint" class="wp-muted" {
                 "Terms add up: " code { "10m" } ", " code { "6h" } ", " code { "1d" } ", "
-                code { "1h 30m" } ". Units are m, h, d and w, between 5m and 14d."
+                code { "1h 30m" } ". Units are m, h, d and w, between 5m and 13d."
             }
             div class="wp-actions" {
                 button type="submit" id="schedule-save" { "Save interval" }
@@ -847,7 +847,7 @@ mod tests {
 
         assert!(out.contains("1h 30m"), "{out}");
         assert!(out.contains("5m"), "{out}");
-        assert!(out.contains("14d"), "{out}");
+        assert!(out.contains("13d"), "{out}");
         // And the field points at it, so it is heard as well as seen.
         assert!(
             out.contains(r#"aria-describedby="settings-interval-hint""#),
