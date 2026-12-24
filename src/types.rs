@@ -252,8 +252,9 @@ pub struct PopularItem {
     pub uniques: i64,
 }
 
-/// One row of daily referrer/path traffic as reported by GitHub, ready for
-/// `upsert_referrers`/`upsert_paths`. `title` is only meaningful for paths.
+/// One referrer or path as GitHub reports it on a given day, ready for
+/// `upsert_referrers`/`upsert_paths`. `count` and `uniques` are rolling 14-day
+/// totals, not that day's traffic. `title` is only meaningful for paths.
 #[derive(Debug, Clone)]
 pub struct PopularDay {
     pub name: String,
@@ -302,7 +303,8 @@ pub struct ContainerPullRow {
 }
 
 /// One observed referrer or popular-path row. `name` is the referrer host or
-/// the path; `title` is only ever set for paths.
+/// the path; `title` is only ever set for paths. `count` and `uniques` are the
+/// rolling 14-day totals read on `date`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PopularRow {
     pub date: String,
