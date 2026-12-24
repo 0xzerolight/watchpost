@@ -151,8 +151,10 @@ so the two are not read off the same days.
 **Stars are backfilled once.** On first sync of a repo, watchpost walks the stargazers API to
 reconstruct the star history from before it was installed. GitHub stops paginating that endpoint at
 40,000 stars, so for larger repos only the first 40,000 stargazers — the oldest ones — can be
-reconstructed. The history between there and today is missing: the curve covers the early growth,
-then jumps to the current total, and daily sampling takes over from the first sync onwards.
+reconstructed. The replayed history stops there, at 40,000 stars, and the chart shows a step where
+it meets the first real reading. That step also reads as stars gained on the day of the first sync,
+in the Recent changes feed and in every growth figure whose period holds that day. Daily sampling
+takes over from then on.
 
 **Times display in `WATCHPOST_TZ`; days are UTC.** Timestamps you read — "last synced", the
 `--doctor` rate-limit reset, and the day a new event defaults to — render in the zone you
