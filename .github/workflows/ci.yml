@@ -101,17 +101,17 @@ jobs:
         run: docker logs watchpost
 
   audit:
-    # On a schedule the action opens issues instead of failing, and
     # security-relock.yml already audits daily.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v7
 
-      # v2.0.0, not v2: upstream publishes no floating major tag, only a branch.
-      - uses: rustsec/audit-check@v2.0.0
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+
+      # Fails on a vulnerability. Unmaintained, unsound and yanked crates only warn.
+      - run: cargo audit

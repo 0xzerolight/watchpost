@@ -27,7 +27,7 @@ make ci      # both
 
 CI runs four jobs and all of them must be green: `make ci` on stable, a
 `cargo check --locked --all-targets` on 1.89 to hold the MSRV, a Docker build, and
-`rustsec/audit-check`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+`cargo audit`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Tests
 
