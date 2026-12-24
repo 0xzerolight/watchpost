@@ -953,6 +953,45 @@ async fn a_rejected_replacement_keeps_the_current_token() {
     assert!(body.contains("GitHub rejected that token"), "{body}");
 }
 
+/// A repo that failed under the old token can be a day into its backoff. The
+/// new one is the likely cure, so the next sync has to try the repo.
+#[tokio::test]
+async fn a_new_token_takes_repos_out_of_backoff() {
+    let h = harness_with_token("ghp_db_4321", TokenSource::Database).await;
+    mount_rate_limit(
+        &h.server,
+        200,
+        json!({
+            "resources": { "core": { "limit": 5000, "remaining": 4999, "used": 1, "reset": 0 } }
+        }),
+    )
+    .await;
+    h.seed(ID_A, REPO_A, true).await;
+    let until = (chrono::Utc::now() + chrono::Duration::hours(20)).to_rfc3339();
+    h.state
+        .db
+        .call(move |c| queries::record_sync_err(c, ID_A, "refused", Some(&until)))
+        .await
+        .unwrap();
+    let csrf = h.csrf_token().await;
+
+    h.post_form("/settings/token", "token=ghp_rotated9999", &csrf)
+        .await;
+
+    let row = h
+        .state
+        .db
+        .call(|c| queries::tracked_repos(c))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!((row.error_streak, row.backoff_until), (0, None));
+    // Still the last thing known about the repo, until a sync says otherwise.
+    assert_eq!(row.last_error.as_deref(), Some("refused"));
+    let report = watchpost::collector::run_cycle(Arc::clone(&h.state)).await;
+    assert_eq!((report.repos_tracked, report.repos_skipped), (1, 0));
+}
+
 /// The panel offers no form when the environment owns the token, and the
 /// endpoint behind the form has to hold to the same rule.
 #[tokio::test]

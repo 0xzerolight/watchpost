@@ -720,6 +720,18 @@ pub fn record_sync_err(
     Ok(())
 }
 
+/// Take every repo out of backoff, for a new token: whatever the old one was
+/// refused for may work now, and a repo left waiting would sit out up to a day.
+/// `last_error` stays until a sync replaces it, because it is still the last
+/// thing known about the repo.
+pub fn clear_backoff(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE repos SET error_streak = 0, backoff_until = NULL",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn mark_stars_synced(conn: &Connection, repo_id: i64) -> Result<(), DbError> {
     conn.execute(
         "UPDATE repos SET stars_synced = 1 WHERE id = ?1",
