@@ -46,7 +46,8 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
   would only fail too: a rate-limit response, which also closes the rate gate until the limit ends;
   a rejected token (401); or a repo for which GitHub could not be reached at all. None of them
   counts towards a repo's backoff, so the next cycle tries every repo again. The last two leave
-  `last_error` on the repos the cycle did not reach. Saving a new token clears every backoff.
+  `last_error` on the repos the cycle did not reach. Saving a new token clears every backoff, and a
+  cycle still running on the old one ends at its next failure without recording it on a repo.
 - Writes are day-keyed, NULL-safe, monotonic upserts. A repeated pass on the same UTC day overwrites
   rather than double-counts, so a manual sync is always safe.
 

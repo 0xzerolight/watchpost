@@ -115,7 +115,11 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
     if let Err(e) = &discovery
         && let Some(abort) = cycle_abort(e)
     {
-        stop_cycle(&state, &mut report, e, abort, &tracked).await;
+        if token_replaced(&state, &gh, e) {
+            report.aborted = Some(CycleAbort::TokenReplaced);
+        } else {
+            stop_cycle(&state, &mut report, e, abort, &tracked).await;
+        }
         finish(&state, &report, failed);
         return report;
     }
@@ -154,6 +158,12 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 failed.push((repo.name.clone(), partial));
             }
             Err(e) => {
+                // Before anything is written: saving the token has just ended
+                // every backoff, and `repo` still holds the streak from before.
+                if token_replaced(&state, &gh, &e) {
+                    report.aborted = Some(CycleAbort::TokenReplaced);
+                    break;
+                }
                 // Not this repo's failure: stop rather than blaming (and
                 // backing off) it and every repo after it. A network error
                 // counts only here, where it means no endpoint could be
@@ -275,6 +285,20 @@ async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
         Err(e) => warn!(error = %e, "discovery write failed"),
     }
     Ok(())
+}
+
+/// Whether a new token was installed since the cycle took `gh`, logging `e` as
+/// the old one's failure if so.
+///
+/// A cycle keeps the client it started with. Once that client is replaced, what
+/// it is refused says nothing about the repos or the token in use now, so its
+/// failure ends the cycle and is charged to neither.
+fn token_replaced(state: &AppState, gh: &Arc<GhClient>, e: &dyn std::fmt::Display) -> bool {
+    let replaced = state.gh().is_some_and(|now| !Arc::ptr_eq(&now, gh));
+    if replaced {
+        warn!(error = %e, "ending cycle: the token was replaced while it ran");
+    }
+    replaced
 }
 
 /// Stop the cycle over a failure every repo would share.
@@ -611,7 +635,14 @@ pub async fn backfill_stars_with_budget(
                     mark_synced(state, &repo).await;
                     break;
                 }
-                Err(e) if cycle_abort(&e).is_some() => return Err(e),
+                Err(e) if cycle_abort(&e).is_some() => {
+                    // The syncs are all done, so the cycle has nothing to
+                    // report; the next one goes on with the new token.
+                    if token_replaced(state, &gh, &e) {
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
                 Err(e) => {
                     warn!(repo = %repo.name, error = %e, "star backfill failed; next repo");
                     break;

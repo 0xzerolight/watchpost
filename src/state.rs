@@ -50,6 +50,9 @@ pub enum CycleAbort {
     /// GitHub answered 401: the token expired or was revoked, and no repo can
     /// sync until it is replaced.
     TokenRejected,
+    /// A new token was saved while the cycle ran on the old one, so its
+    /// failures say nothing about the token in use now.
+    TokenReplaced,
     /// Not one request for a repo got through to GitHub.
     Unreachable,
     /// The cycle could not read its own repo list. The detail is in the log
