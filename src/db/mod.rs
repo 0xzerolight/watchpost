@@ -177,17 +177,24 @@ pub fn backup_before_migrate(
 /// replace a good copy with one of a database lost since. It is created with
 /// mode 0600 and deleted again if the copy fails, both for the reasons
 /// [`backup_before_migrate`] gives.
+///
+/// All of that is done on the absolute path. SQLite reads `file:old.db` as a
+/// URI for `old.db`, so given that name it wrote over a file nobody had
+/// checked. Opening without `SQLITE_OPEN_URI` would not stop it: the bundled
+/// library is compiled with URIs on for every open.
 pub fn backup_to(db_path: &Path, target: &Path) -> Result<(), DbError> {
     // Without SQLITE_OPEN_CREATE, which would turn a mistyped path into an
     // empty database and a backup of nothing.
     let flags = OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE;
     let conn = Connection::open_with_flags(db_path, flags)
         .map_err(|e| DbError::Backup(format!("cannot open {}: {e}", db_path.display())))?;
-    create_private(target, std::fs::OpenOptions::new().create_new(true))
-        .map_err(|e| DbError::Backup(format!("cannot create {}: {e}", target.display())))?;
-    if let Err(e) = conn.backup(rusqlite::MAIN_DB, target, rusqlite::backup::NO_PROGRESS) {
+    let cannot_create =
+        |e: std::io::Error| DbError::Backup(format!("cannot create {}: {e}", target.display()));
+    let file = std::path::absolute(target).map_err(cannot_create)?;
+    create_private(&file, std::fs::OpenOptions::new().create_new(true)).map_err(cannot_create)?;
+    if let Err(e) = conn.backup(rusqlite::MAIN_DB, &file, rusqlite::backup::NO_PROGRESS) {
         // The backup's own error is the one to report, not the clean-up's.
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&file);
         return Err(DbError::Backup(e.to_string()));
     }
     Ok(())
