@@ -6,23 +6,13 @@
 //! `spark-data` island must therefore be a dense, carried-forward array — that
 //! is what `sparkline_carries_forward` pins.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use serde_json::json;
-use tower::ServiceExt;
-use url::Url;
+use axum::http::StatusCode;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
-use watchpost::gh_client::GhClient;
-use watchpost::routes::router;
-use watchpost::state::AppState;
-use watchpost::types::{GhRepo, NewEvent, StatSnapshot};
+use common::{Harness, body_string, days_ago, gh_repo, harness, store_repo};
+use watchpost::db::queries;
+use watchpost::types::{NewEvent, StatSnapshot};
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
@@ -33,71 +23,9 @@ const ID_B: i64 = 2;
 // Harness
 // ---------------------------------------------------------------------------
 
-struct Harness {
-    app: Router,
-    state: Arc<AppState>,
-}
-
-/// No wiremock here: rendering the dashboard must never reach GitHub, so the
-/// client is pointed at an address nothing listens on — a request would fail
-/// the test rather than silently succeed.
-fn harness() -> Harness {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    ));
-    Harness {
-        app: router(Arc::clone(&state)),
-        state,
-    }
-}
-
 impl Harness {
-    async fn get(&self, uri: &str) -> axum::response::Response {
-        self.app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-    }
-
     async fn seed_repo(&self, id: i64, name: &str, tracked: bool) {
-        let repo: GhRepo = serde_json::from_value(json!({
-            "id": id,
-            "full_name": name,
-            "description": "desc",
-            "homepage": null,
-            "archived": false,
-            "fork": false,
-            "stargazers_count": 10,
-            "forks_count": 4,
-            "subscribers_count": 3,
-            "open_issues_count": 5,
-        }))
-        .unwrap();
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_repo(c, &repo)?;
-                queries::set_tracked(c, id, tracked)
-            })
-            .await
-            .unwrap();
+        store_repo(&self.state.db, gh_repo(id, name), tracked).await;
     }
 
     async fn seed_stats(&self, id: i64, date: String, stars: i64, forks: i64, issues: i64) {
@@ -112,24 +40,6 @@ impl Harness {
                         stars: Some(stars),
                         forks: Some(forks),
                         issues: Some(issues),
-                        ..StatSnapshot::default()
-                    },
-                )
-            })
-            .await
-            .unwrap();
-    }
-
-    async fn seed_stars(&self, id: i64, date: String, stars: i64) {
-        self.state
-            .db
-            .call(move |c| {
-                queries::upsert_stats(
-                    c,
-                    id,
-                    &date,
-                    &StatSnapshot {
-                        stars: Some(stars),
                         ..StatSnapshot::default()
                     },
                 )
@@ -153,27 +63,6 @@ impl Harness {
             .await
             .unwrap();
     }
-
-    async fn hide(&self, id: i64) {
-        self.state
-            .db
-            .call(move |c| queries::mark_hidden(c, &[id]))
-            .await
-            .unwrap();
-    }
-}
-
-fn days_ago(n: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::days(n))
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 /// Every `spark-data` island on the page, parsed.

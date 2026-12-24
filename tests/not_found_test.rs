@@ -8,71 +8,22 @@
 //! still sends the request to `/setup` and every answer carries the CSP. The
 //! body never repeats the path or the method it was asked for.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use tower::ServiceExt;
-use url::Url;
+use axum::http::StatusCode;
 
-use chrono_tz::Tz;
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::Db;
-use watchpost::gh_client::GhClient;
+use common::{app, body_string, dead_base, get_from, state_without_a_token};
 use watchpost::routes::router;
-use watchpost::state::AppState;
-
-fn config(token: Option<&str>) -> Config {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    Config {
-        github_token: token.map(str::to_owned),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base),
-        timezone: Tz::UTC,
-    }
-}
 
 /// An install with a token: the setup gate lets every request through.
 fn configured() -> Router {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    router(Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        config(Some("t")),
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    )))
+    app()
 }
 
 /// An install nobody has given a token to yet.
 fn unconfigured() -> Router {
-    router(Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        config(None),
-        None,
-        None,
-        TokenSource::Unset,
-    )))
-}
-
-async fn get(app: Router, uri: &str) -> axum::response::Response {
-    app.oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap()
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
+    router(state_without_a_token(dead_base()))
 }
 
 fn header(resp: &axum::response::Response, name: &str) -> Option<String> {
@@ -83,7 +34,7 @@ fn header(resp: &axum::response::Response, name: &str) -> Option<String> {
 
 #[tokio::test]
 async fn an_unknown_path_renders_the_styled_not_found_page() {
-    let resp = get(configured(), "/does-not-exist").await;
+    let resp = get_from(&configured(), "/does-not-exist").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     let content_type = header(&resp, "content-type").unwrap_or_default();
     assert!(content_type.starts_with("text/html"), "{content_type:?}");
@@ -118,7 +69,7 @@ async fn an_unknown_path_renders_the_styled_not_found_page() {
 #[tokio::test]
 async fn a_wrong_method_renders_the_same_shell_without_echoing_the_request() {
     for path in ["/sync", "/settings/repos"] {
-        let resp = get(configured(), path).await;
+        let resp = get_from(&configured(), path).await;
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED, "{path}");
         assert!(header(&resp, "content-security-policy").is_some(), "{path}");
 
@@ -139,7 +90,7 @@ async fn a_wrong_method_renders_the_same_shell_without_echoing_the_request() {
 /// (which would skip the gate) fails here.
 #[tokio::test]
 async fn an_unconfigured_install_sends_an_unknown_path_to_setup() {
-    let resp = get(unconfigured(), "/does-not-exist").await;
+    let resp = get_from(&unconfigured(), "/does-not-exist").await;
     assert!(resp.status().is_redirection(), "{}", resp.status());
     assert_eq!(header(&resp, "location").as_deref(), Some("/setup"));
 }
