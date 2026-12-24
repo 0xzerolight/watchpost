@@ -169,6 +169,18 @@ pub fn announced(kind: Notice, body: Html) -> Html {
     }
 }
 
+/// A message that arrives inside an htmx swap, whatever its kind.
+///
+/// A confirmation is [`announced`]. An error keeps [`notice`]'s `role="alert"`,
+/// which is assertive and is read on insertion. One helper so that a panel
+/// cannot pick the wrong half: three of the settings panels had.
+pub fn swapped_notice(kind: Notice, body: Html) -> Html {
+    match kind {
+        Notice::Error => notice(kind, body),
+        Notice::Success | Notice::Info => announced(kind, body),
+    }
+}
+
 fn notice_class(kind: Notice) -> &'static str {
     match kind {
         Notice::Success => "wp-notice wp-notice-success",

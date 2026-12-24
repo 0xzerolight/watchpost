@@ -1046,6 +1046,17 @@ async fn a_rejected_replacement_keeps_the_current_token() {
     assert!(slot.client.is_some());
     let body = body_string(resp).await;
     assert!(body.contains("GitHub rejected that token"), "{body}");
+    // The field says so itself, as the setup page's does.
+    assert!(body.contains(r#"aria-invalid="true""#), "{body}");
+    assert!(
+        body.contains(r#"aria-describedby="settings-token-error""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<div id="settings-token-error">"#),
+        "{body}"
+    );
+    assert!(!body.contains("ghp_bad"), "{body}");
 }
 
 #[tokio::test]

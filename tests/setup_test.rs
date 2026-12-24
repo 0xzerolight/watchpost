@@ -323,10 +323,10 @@ async fn a_rejected_token_answers_with_the_form_alone() {
     assert!(!body.contains("<nav"), "{body}");
     assert!(!body.contains("<h1"), "{body}");
     assert_eq!(body.matches(r#"role="alert""#).count(), 1, "{body}");
-    assert!(body.contains(r#"<div id="wp-setup-error">"#), "{body}");
+    assert!(body.contains(r#"<div id="setup-token-error">"#), "{body}");
     assert!(body.contains(r#"aria-invalid="true""#), "{body}");
     assert!(
-        body.contains(r#"aria-describedby="wp-setup-error""#),
+        body.contains(r#"aria-describedby="setup-token-error""#),
         "{body}"
     );
     assert!(body.contains(" autofocus"), "{body}");
