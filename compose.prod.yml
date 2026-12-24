@@ -12,9 +12,8 @@ services:
     #
     # WATCHPOST_HOST_PORT, deliberately not WATCHPOST_PORT: `.env` is handed to
     # the container as well as read by compose, and WATCHPOST_PORT is the port
-    # the binary *binds* inside it. Reusing that name here would move the app
-    # off 8080 while this mapping still pointed at 8080, and nothing would
-    # answer. The container side is fixed — the healthcheck hardcodes it too.
+    # the binary *binds* inside it. The container side is fixed at 8080, under
+    # `environment` below — the healthcheck hardcodes it too.
     ports:
       - "127.0.0.1:${WATCHPOST_HOST_PORT:-8080}:8080"
     env_file:
@@ -29,6 +28,10 @@ services:
       # installer writes the real values to .env when they differ.
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+      # `environment` wins over `env_file`, so a WATCHPOST_HOST or
+      # WATCHPOST_PORT in .env cannot move the app off the port mapped above.
+      - WATCHPOST_HOST=0.0.0.0
+      - WATCHPOST_PORT=8080
     healthcheck:
       test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8080/health"]
       interval: 30s

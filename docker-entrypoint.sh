@@ -52,14 +52,25 @@ if [ "$(id -u)" != "0" ]; then
     exec "$@"
 fi
 
-for dir in "$DATA_DIR" "$db_dir"; do
-    mkdir -p "$dir"
-    # Skip the recursive chown when ownership already matches: it is expensive
-    # on a large bind mount and buys nothing when nothing changed. Both halves
-    # are checked, so a gid-only change is not missed.
-    if [ "$(stat -c %u "$dir")" != "$PUID" ] || [ "$(stat -c %g "$dir")" != "$PGID" ]; then
-        chown -R "$PUID:$PGID" "$dir"
+# Every entry is checked, not just the directory: a backup restored with
+# `sudo cp` is a root-owned database inside a correctly owned ./data. Only the
+# entries that are wrong are touched, and -h keeps a symlink from redirecting
+# the chown outside the volume.
+mkdir -p "$DATA_DIR"
+find "$DATA_DIR" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} +
+
+# A relocated database may sit in a directory shared with other things, so only
+# that directory and the database's own files change hands, never the rest.
+if [ "$db_dir" != "$DATA_DIR" ]; then
+    mkdir -p "$db_dir"
+    if [ "$(cd "$db_dir" && pwd -P)" = "/" ]; then
+        echo "ERROR: WATCHPOST_DB_PATH=$db_path puts the database in /, which this will not take over." >&2
+        echo "       Give it a directory of its own, e.g. /app/data/watchpost.db." >&2
+        exit 1
     fi
-done
+    for path in "$db_dir" "$db_dir/$(basename "$db_path")"*; do
+        [ ! -e "$path" ] || chown -h "$PUID:$PGID" "$path"
+    done
+fi
 
 exec su-exec "$PUID:$PGID" "$@"
