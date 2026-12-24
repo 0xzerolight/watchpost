@@ -259,6 +259,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // ticks nobody has saved.
         r#"addEventListener("wp-synced""#,
         "data-unsaved",
+        // Asked again when that refresh lands, or a box ticked while it was in
+        // flight is lost.
+        "pickerInUse(target)",
         // Lose the source and htmx marks `<body>` busy for that refresh, which
         // lights every spinner on Settings.
         r##"source: "#wp-live""##,

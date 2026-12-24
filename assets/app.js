@@ -2899,26 +2899,39 @@
    *
    * Never over the reader, though. The picker is left alone while it holds
    * ticks that are not saved, focus, or a Save or Refresh still in flight,
-   * whose answer brings fresh rows and needs the form there to land in. A
-   * listener rather than an `hx-trigger` filter on the picker, because htmx
-   * evaluates a filter as code and the CSP forbids that.
+   * whose answer brings fresh rows and needs the form there to land in. That is
+   * asked twice, before the request and again before its answer is swapped in,
+   * because the reader can tick a box in between. A listener rather than an
+   * `hx-trigger` filter on the picker, because htmx evaluates a filter as code
+   * and the CSP forbids that.
    */
-  document.addEventListener("wp-synced", function () {
-    var picker = document.getElementById("repos-picker");
-    if (
-      !picker ||
+  function pickerInUse(picker) {
+    return (
       picker.hasAttribute("data-unsaved") ||
       picker.contains(document.activeElement) ||
-      picker.querySelector(".htmx-request")
-    ) {
-      return;
-    }
-    var boxes = Array.from(picker.querySelectorAll("input[type=checkbox]"));
+      !!picker.querySelector(".htmx-request") ||
+      Array.from(picker.querySelectorAll("input[type=checkbox]")).some(
+        function (box) {
+          return box.checked !== box.defaultChecked;
+        },
+      )
+    );
+  }
+
+  document.addEventListener("htmx:beforeSwap", function (evt) {
+    var target = evt.detail.target;
     if (
-      boxes.some(function (box) {
-        return box.checked !== box.defaultChecked;
-      })
+      target.id === "repos-picker" &&
+      !readerStarted(evt.detail) &&
+      pickerInUse(target)
     ) {
+      evt.detail.shouldSwap = false;
+    }
+  });
+
+  document.addEventListener("wp-synced", function () {
+    var picker = document.getElementById("repos-picker");
+    if (!picker || pickerInUse(picker)) {
       return;
     }
     // Fresh markup folds the "Not tracked" list away; a reader who had opened
