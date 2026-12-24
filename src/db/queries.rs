@@ -648,10 +648,11 @@ pub fn tracked_repos(conn: &Connection) -> Result<Vec<RepoRow>, DbError> {
 
 /// Every repo discovery has ever seen and not hidden, tracked or not — what
 /// the settings picker offers. `tracked_repos` is the collector's view; this
-/// one is the user's.
+/// one is the user's, so it is in the order a person would look a name up in:
+/// SQLite's default puts every capital before every lower-case letter.
 pub fn known_repos(conn: &Connection) -> Result<Vec<RepoRow>, DbError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {REPO_COLS} FROM repos WHERE hidden = 0 ORDER BY name"
+        "SELECT {REPO_COLS} FROM repos WHERE hidden = 0 ORDER BY name COLLATE NOCASE, name"
     ))?;
     let rows = stmt
         .query_map([], map_repo_row)?
@@ -791,7 +792,7 @@ fn overview_sql(one_repo: bool) -> String {
     let (scope, outer, order) = if one_repo {
         ("WHERE repo_id = ?1", "AND r.id = ?1", "")
     } else {
-        ("", "", "ORDER BY r.name")
+        ("", "", "ORDER BY r.name COLLATE NOCASE, r.name")
     };
     let levels = [
         Metric::Stars,
@@ -2467,6 +2468,23 @@ mod tests {
         assert_eq!(tracked[0].id, 1);
         // empty slice must be a no-op, not a malformed `IN ()`
         mark_hidden(&c, &[]).unwrap();
+    }
+
+    #[test]
+    fn the_picker_and_the_dashboard_order_names_without_regard_to_case() {
+        let c = test_conn();
+        for (id, name) in [(1, "octo/Zeta"), (2, "octo/alpha"), (3, "octo/Beta")] {
+            upsert_repo(&c, &named(id, name)).unwrap();
+            set_tracked(&c, id, true).unwrap();
+        }
+        let expected = ["octo/alpha", "octo/Beta", "octo/Zeta"];
+        let picker = known_repos(&c).unwrap();
+        assert_eq!(picker.iter().map(|r| &r.name).collect::<Vec<_>>(), expected);
+        let dashboard = repo_overview(&c).unwrap();
+        assert_eq!(
+            dashboard.iter().map(|r| &r.name).collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[test]
