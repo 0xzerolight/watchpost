@@ -2,7 +2,20 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # Auto-merges are made with GITHUB_TOKEN, and its pushes start no workflow, so
+  # without this main would go untested. It also keeps a main cache that pull
+  # requests can restore from.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+# A new push to a pull request cancels the run it replaces. Everything else gets
+# a group of its own, so no run on main is cancelled or queued behind another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,6 +81,9 @@ jobs:
         run: docker build .
 
   audit:
+    # On a schedule the action opens issues instead of failing, and
+    # security-relock.yml already audits daily.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
