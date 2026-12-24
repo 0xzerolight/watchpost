@@ -1653,8 +1653,8 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                     ))
                 }
                 // Shown by `syncFilterEmpty` when the kind filter leaves no
-                // row to draw: every kind muted, or every one of the newest
-                // ten with the older rows closed. The sentence holds for both.
+                // row to draw: every kind muted, or every row the closed
+                // list keeps. The sentence holds for both.
                 // Without it the table was a bare header, which reads as a
                 // repo with no events.
                 tr class="wp-filter-empty" data-filter-empty hidden {

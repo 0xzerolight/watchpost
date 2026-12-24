@@ -590,8 +590,8 @@
   /*
    * Show the row that says the kind filter left nothing to see, whenever the
    * table draws no event. Two things hide a row, the filter and the closed
-   * list (`setMore`), so both call this: with the newest ten all muted,
-   * closing the list used to leave a bare header.
+   * list (`setMore`), so both call this: with every row the closed list keeps
+   * muted, closing it used to leave a bare header.
    */
   function syncFilterEmpty() {
     var empty = document.querySelector("#events-section [data-filter-empty]");
