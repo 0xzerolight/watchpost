@@ -40,8 +40,8 @@ it only stops *other* sites. Some browsers and DNS resolvers block this, but do 
 
 What stops it is a reverse proxy that checks `Host`: it serves watchpost under the one hostname you
 use and refuses every other. The proxy must be the only way in, so do not publish watchpost's own
-port as well. Without a proxy, stay on the loopback: only a browser on the same machine can then be
-used this way, and not every browser on your network.
+port as well. Without a proxy, stay on the loopback: only a browser on the same machine, or on one
+with an SSH tunnel to it, can then be used this way, and not every browser on your network.
 
 ## Behind a TLS-terminating proxy
 
