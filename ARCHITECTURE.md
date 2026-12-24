@@ -35,7 +35,8 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 - It also fetches the repo's public GHCR package page
   (`github.com/{owner}/{repo}/pkgs/container/{name}`) unauthenticated and reads the container pull
   count off it — no API exposes that number. A 404 means the repo ships no such package and is
-  skipped; the package must be named after the repo for this to find it.
+  skipped; the package must be named after the repo for this to find it. With a GitHub Enterprise
+  `WATCHPOST_GITHUB_API_BASE` this step is off, so github.com never sees those repos' names.
 - A repo is its GitHub id; its name is only the address the calls use. When a renamed repo's old
   name goes to a new repo, discovery moves the history to the new name with the id, and a sync
   that finds another repo's id at the stored name writes nothing.

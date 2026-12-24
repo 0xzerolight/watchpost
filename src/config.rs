@@ -13,6 +13,9 @@ const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 8080;
 const DEFAULT_LOG: &str = "info";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+/// The API host whose repositories have a page under
+/// [`DEFAULT_GITHUB_PAGE_BASE`].
+const GITHUB_API_HOST: &str = "api.github.com";
 /// Where public package pages are scraped from (container pull counts).
 /// Constant on purpose: the page layout is GitHub.com's, so a GitHub
 /// Enterprise API base gets no equivalent here, and no env var reads it.
@@ -46,10 +49,15 @@ pub struct Config {
     pub port: u16,
     pub log_level: String,
     pub github_api_base: Url,
-    /// Base for scraping public package pages (container pull counts). Always
-    /// [`DEFAULT_GITHUB_PAGE_BASE`] in production; only tests point it at a
-    /// mock server.
-    pub github_page_base: Url,
+    /// Base for scraping public package pages (container pull counts) and for
+    /// the repo page's link. [`DEFAULT_GITHUB_PAGE_BASE`] when the API base is
+    /// GitHub.com's own; only tests point it at a mock server.
+    ///
+    /// `None` on any other API base, which is GitHub Enterprise. Falling back
+    /// to github.com there would send it the names of private repositories
+    /// every cycle, and store the pull count of whatever public repo happens
+    /// to share the name.
+    pub github_page_base: Option<Url>,
     /// Zone the UI formats instants in. Display only: collection, the stored
     /// day keys and the schedule are deliberately not affected, for the reason
     /// [`Config::cron_schedule`] gives.
@@ -142,7 +150,11 @@ impl Config {
 
         // Same normalization as the API base so `Url::join` behaves; the
         // input is a constant, so the error path cannot fire.
-        let github_page_base = parse_api_base(DEFAULT_GITHUB_PAGE_BASE)?;
+        let github_page_base = if github_api_base.host_str() == Some(GITHUB_API_HOST) {
+            Some(parse_api_base(DEFAULT_GITHUB_PAGE_BASE)?)
+        } else {
+            None
+        };
 
         // Fatal rather than a fallback, unlike WATCHPOST_CRON: a cron typo is
         // visible as "collection never ran", but a timezone typo silently
@@ -349,6 +361,10 @@ mod tests {
             assert_eq!(c.db_path, PathBuf::from("./data/watchpost.db"));
             assert_eq!(c.cron_schedule, None);
             assert_eq!(c.github_api_base.as_str(), "https://api.github.com/");
+            assert_eq!(
+                c.github_page_base.as_ref().map(Url::as_str),
+                Some("https://github.com/")
+            );
             assert_eq!(c.timezone, Tz::UTC);
         });
     }
@@ -568,6 +584,15 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// github.com is told nothing about repositories that live elsewhere: the
+    /// name of a private one is itself private.
+    #[test]
+    fn an_enterprise_api_base_has_no_page_base() {
+        temp_env::with_var(API_BASE_VAR, Some("https://ghe.example/api/v3"), || {
+            assert_eq!(Config::from_env().unwrap().github_page_base, None);
+        });
     }
 
     #[test]

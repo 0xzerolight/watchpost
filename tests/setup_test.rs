@@ -48,7 +48,7 @@ fn config_for(base: Url) -> Config {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base,
+        github_page_base: Some(base),
         timezone: Tz::UTC,
     }
 }

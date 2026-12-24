@@ -78,8 +78,9 @@ pub struct AppState {
     /// `Mutex`, like `sync` below: only ever held for a clone or a swap, never
     /// across an await.
     gh: Mutex<GhSlot>,
-    /// GHCR page scraper. `None` only if reqwest fails to build a client at
-    /// boot, which no configuration can cause; syncing simply skips pulls.
+    /// GHCR page scraper. `None` on a GitHub Enterprise API base, which has no
+    /// public package pages ([`Config::github_page_base`]), or if reqwest fails
+    /// to build a client at boot. Either way syncing simply skips pulls.
     pub ghcr: Option<GhcrClient>,
     pub cfg: Config,
     /// Global GitHub rate limit gate — one limit response stops every repo,
@@ -115,13 +116,16 @@ impl AppState {
         token: Option<&str>,
         source: TokenSource,
     ) -> Self {
-        let ghcr = match GhcrClient::new(cfg.github_page_base.clone()) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::warn!(error = %e, "ghcr client unavailable; container pulls disabled");
-                None
-            }
-        };
+        let ghcr = cfg
+            .github_page_base
+            .clone()
+            .and_then(|base| match GhcrClient::new(base) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::warn!(error = %e, "ghcr client unavailable; container pulls disabled");
+                    None
+                }
+            });
         Self {
             db,
             gh: Mutex::new(GhSlot {
@@ -211,7 +215,7 @@ mod tests {
             port: 8080,
             log_level: "info".into(),
             github_api_base: base.clone(),
-            github_page_base: base,
+            github_page_base: Some(base),
             timezone: chrono_tz::Tz::UTC,
         }
     }
@@ -255,6 +259,21 @@ mod tests {
             TokenSource::Database,
         );
         assert_eq!(state.gh_slot().hint.as_deref(), Some("1111"));
+    }
+
+    #[test]
+    fn without_a_page_base_there_is_no_package_scraper() {
+        let base: Url = "http://127.0.0.1:1/".parse().unwrap();
+        let mut cfg = test_config(base);
+        cfg.github_page_base = None;
+        let state = AppState::new(
+            Db::open_in_memory().unwrap(),
+            cfg,
+            None,
+            None,
+            TokenSource::Unset,
+        );
+        assert!(state.ghcr.is_none());
     }
 
     #[test]
