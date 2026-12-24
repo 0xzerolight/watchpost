@@ -30,6 +30,19 @@ ports:
 Do that only behind a reverse proxy that does the authenticating. Otherwise leave it on the
 loopback and reach it through an SSH tunnel. Do not expose it directly.
 
+### DNS rebinding
+
+**The loopback does not keep out your own browser.** watchpost answers whatever `Host` a request
+names. A malicious page you have open can point its own domain name at `127.0.0.1`, or at
+watchpost's address on your network, and the browser then takes watchpost for part of that site. The
+page can read everything watchpost shows and submit its forms; the CSRF check does not help, because
+it only stops *other* sites. Some browsers and DNS resolvers block this, but do not count on it.
+
+What stops it is a reverse proxy that checks `Host`: it serves watchpost under the one hostname you
+use and refuses every other. The proxy must be the only way in, so do not publish watchpost's own
+port as well. Without a proxy, stay on the loopback: only a browser on the same machine can then be
+used this way, and not every browser on your network.
+
 ## Behind a TLS-terminating proxy
 
 **Forward `X-Forwarded-Proto: https`.** The CSRF cookie is marked `Secure` only when that header
