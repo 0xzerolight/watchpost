@@ -146,14 +146,27 @@
         })
       : null;
 
-  /* Y ticks: "12.3K" past five digits, the plain number below. */
-  function compactTick(value) {
-    if (typeof value !== "number") {
-      return value;
-    }
-    return COMPACT && Math.abs(value) >= 10000
-      ? COMPACT.format(value)
-      : String(value);
+  /*
+   * Y ticks: "12.3K" once the axis reaches five digits, "1,234" below.
+   *
+   * One format for the whole axis, and compact only when its one decimal can
+   * tell neighbouring ticks apart: every step a multiple of 100, or of 100,000
+   * past a million. The running totals' axes are not anchored at zero, so
+   * 52,376 to 52,382 steps by 2, and five gridlines all read "52.4K".
+   */
+  function compactTick(value, _index, ticks) {
+    var largest = Math.max.apply(
+      null,
+      ticks.map(function (tick) {
+        return tick.value;
+      }),
+    );
+    var step = ticks.length > 1 ? ticks[1].value - ticks[0].value : value;
+    var compact =
+      COMPACT &&
+      largest >= 10000 &&
+      step % (largest >= 1000000 ? 100000 : 100) === 0;
+    return compact ? COMPACT.format(value) : value.toLocaleString("en");
   }
 
   function chromeColors() {
@@ -1442,6 +1455,12 @@
           },
           y: {
             beginAtZero: spec.zeroBased,
+            // Chart.js widens a range of one value by one each way, which gave
+            // a repo with no stars an axis from -1 to 1. No series here can go
+            // below zero, so neither does its axis.
+            afterDataLimits: function (scale) {
+              scale.min = Math.max(0, scale.min);
+            },
             grid: { drawTicks: false },
             border: { display: false },
             ticks: {
