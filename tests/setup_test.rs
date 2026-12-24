@@ -353,6 +353,25 @@ async fn surrounding_whitespace_is_trimmed_off_a_pasted_token() {
     assert_eq!(h.stored_token().await.as_deref(), Some("ghp_padded1234"));
 }
 
+/// SECURITY.md promises that `WATCHPOST_GITHUB_TOKEN` closes the browser path.
+/// The page is a redirect on such an install, but the endpoint still answers.
+#[tokio::test]
+async fn an_environment_token_cannot_be_replaced_from_the_wizard() {
+    // Nothing is listening behind this harness, so the named refusal below also
+    // proves that no token was sent anywhere to be checked.
+    let h = configured();
+
+    let resp = h.post_form("/setup", "token=ghp_intruder").await;
+
+    assert!(resp.headers().get("hx-redirect").is_none());
+    let body = body_string(resp).await;
+    assert!(body.contains("WATCHPOST_GITHUB_TOKEN"), "{body}");
+    let slot = h.state.gh_slot();
+    assert_eq!(slot.source, TokenSource::Env);
+    assert_eq!(slot.hint.as_deref(), Some("0000"));
+    assert_eq!(h.stored_token().await, None);
+}
+
 /// The gate must not become a hole: `/setup` is reachable without a token, so
 /// it is the one page where a cross-site POST would be worth attempting.
 #[tokio::test]

@@ -953,6 +953,38 @@ async fn a_rejected_replacement_keeps_the_current_token() {
     assert!(body.contains("GitHub rejected that token"), "{body}");
 }
 
+/// The panel offers no form when the environment owns the token, and the
+/// endpoint behind the form has to hold to the same rule.
+#[tokio::test]
+async fn an_environment_token_cannot_be_replaced_from_the_settings_page() {
+    let h = harness_with_token("ghp_env_5678", TokenSource::Env).await;
+    Mock::given(method("GET"))
+        .and(path("/rate_limit"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&h.server)
+        .await;
+    let csrf = h.csrf_token().await;
+
+    let resp = h
+        .post_form("/settings/token", "token=ghp_intruder", &csrf)
+        .await;
+
+    let body = body_string(resp).await;
+    assert!(body.contains("cannot be replaced here"), "{body}");
+    let slot = h.state.gh_slot();
+    assert_eq!(slot.source, TokenSource::Env);
+    assert_eq!(slot.hint.as_deref(), Some("5678"));
+    let stored = h
+        .state
+        .db
+        .call(|c| queries::get_setting(c, queries::GITHUB_TOKEN_KEY))
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
+    h.server.verify().await;
+}
+
 #[tokio::test]
 async fn replacing_the_token_without_csrf_is_rejected() {
     let h = harness_with_token("ghp_db_4321", TokenSource::Database).await;

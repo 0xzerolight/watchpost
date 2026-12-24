@@ -49,6 +49,11 @@ const PERMISSIONS: &[(&str, &str)] = &[
 const TOKEN_REJECTED: &str = "GitHub rejected that token. Check it was copied whole, and that \
                               it has not expired.";
 
+/// What a token submission is told on an install whose environment supplies
+/// the token.
+const TOKEN_FROM_ENVIRONMENT: &str = "The token is set by WATCHPOST_GITHUB_TOKEN and cannot be \
+                                      replaced here. Change it in the environment and restart.";
+
 /// Paths that answer normally on an install with no token.
 fn always_open(path: &str) -> bool {
     path == "/health" || path == "/setup" || path.starts_with("/assets/")
@@ -117,12 +122,22 @@ pub async fn setup_submit(State(state): State<Arc<AppState>>, body: String) -> R
 /// Validate a token against GitHub and, if it holds, save it and start using
 /// it. `Err` carries copy that is safe to render.
 ///
+/// Refused outright while `WATCHPOST_GITHUB_TOKEN` supplies the token, before
+/// anything is sent or saved. The pages offer no form then, but the endpoints
+/// are still there, and SECURITY.md promises that the variable closes this
+/// path: on a port with no login, whoever can reach it could otherwise swap
+/// the deployment's credential for their own until the next restart.
+///
 /// `GET /rate_limit` is the probe. It is the one endpoint that proves the
 /// token authenticates without spending any of the budget it reports on, and
 /// it answers for a token with no repository permissions at all — which is the
 /// right outcome, since a missing permission costs one endpoint rather than
 /// the install.
 pub async fn apply_token(state: &AppState, raw: &str) -> Result<(), String> {
+    if state.gh_slot().source == TokenSource::Env {
+        return Err(TOKEN_FROM_ENVIRONMENT.to_owned());
+    }
+
     let token = raw.trim();
     if token.is_empty() {
         return Err("Paste a token to continue.".to_owned());
