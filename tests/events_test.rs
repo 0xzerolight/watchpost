@@ -96,7 +96,7 @@ impl Harness {
             .next()
             .unwrap()
             .trim()
-            .strip_prefix("wp_csrf=")
+            .strip_prefix("wp_csrf_http=")
             .unwrap()
             .to_owned()
     }
@@ -134,7 +134,7 @@ impl Harness {
             .header("content-type", "application/x-www-form-urlencoded");
         if let Some(token) = token {
             req = req
-                .header("cookie", format!("wp_csrf={token}"))
+                .header("cookie", format!("wp_csrf_http={token}"))
                 .header("x-csrf-token", token);
         }
         self.app

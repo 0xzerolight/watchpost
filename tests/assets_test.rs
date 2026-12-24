@@ -252,9 +252,13 @@ async fn app_js_defines_the_watchpost_namespace() {
         // button.
         "htmx:responseError",
         "htmx:sendError",
-        // The settings sync poller succeeds every 2s; without the guard that
-        // reads this attribute it would wipe a sticky toast unread.
-        "[hx-trigger]",
+        // The settings sync poller succeeds every 2s; without this guard it
+        // would wipe a sticky toast unread.
+        "!readerStarted(evt.detail) && !toastFromBackground",
+        // The end of a sync refreshes the repository picker, unless it holds
+        // ticks nobody has saved.
+        r#"addEventListener("wp-synced""#,
+        "data-unsaved",
         // The delete button's `hx-confirm` is answered by this listener and by
         // the shell's dialog. Lose either half and the prompt silently reverts
         // to `window.confirm`.
@@ -545,8 +549,8 @@ async fn the_repositories_page_renders_the_base_layout() {
         .next()
         .unwrap()
         .trim()
-        .strip_prefix("wp_csrf=")
-        .expect("first visit must set wp_csrf")
+        .strip_prefix("wp_csrf_http=")
+        .expect("first visit must set wp_csrf_http")
         .to_owned();
     assert_eq!(cookie_token.len(), 64);
 
@@ -672,7 +676,10 @@ async fn only_a_page_sets_the_csrf_cookie() {
     }
     for uri in ["/repos", "/settings", "/analytics"] {
         let resp = get(uri).await;
-        assert!(header(&resp, "set-cookie").starts_with("wp_csrf="), "{uri}");
+        assert!(
+            header(&resp, "set-cookie").starts_with("wp_csrf_http="),
+            "{uri}"
+        );
     }
 }
 
@@ -681,7 +688,7 @@ async fn the_repositories_page_reuses_an_existing_token() {
     let resp = app()
         .oneshot(
             Request::get("/repos")
-                .header("cookie", format!("wp_csrf={TOKEN}"))
+                .header("cookie", format!("wp_csrf_http={TOKEN}"))
                 .body(Body::empty())
                 .unwrap(),
         )

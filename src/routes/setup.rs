@@ -26,7 +26,8 @@ use crate::csrf::CsrfToken;
 use crate::db::queries;
 use crate::errors::GhError;
 use crate::gh_client::GhClient;
-use crate::routes::html::{NavItem, Notice, base, notice, page_header};
+use crate::routes::html::settings::{TokenForm, token_form};
+use crate::routes::html::{NavItem, base, page_header};
 use crate::state::AppState;
 
 /// The permissions the token needs, in the order the README and the doctor
@@ -115,7 +116,7 @@ pub async fn setup_submit(State(state): State<Arc<AppState>>, body: String) -> R
         // swaps a 4xx for the 422 the event forms answer with, so an error
         // status here would discard the re-rendered form and leave the page
         // unchanged. See `assets/htmx-config.js`.
-        Err(msg) => token_form(Some(msg)).into_response(),
+        Err(msg) => setup_form(Some(&msg)).into_response(),
     }
 }
 
@@ -192,7 +193,7 @@ pub fn form_field(body: &str, key: &str) -> Option<String> {
 }
 
 /// The page, as a first visit sees it. A rejected submission never re-renders
-/// it: it answers with [`token_form`] alone.
+/// it: it answers with [`setup_form`] alone.
 ///
 /// [`NavItem::Setup`] gives the shell the brand and no links: every link
 /// would only redirect back here. The subtitle names the second step, so the
@@ -231,7 +232,7 @@ fn render(csrf: &CsrfToken) -> Html {
                          collection pass rather than the pass, so you can start with less and \
                          come back to it."
                     }
-                    (token_form(None))
+                    (setup_form(None))
                 }
             }
         },
@@ -239,50 +240,17 @@ fn render(csrf: &CsrfToken) -> Html {
 }
 
 /// The field itself, and the whole answer to a rejected submission.
-///
-/// With an error, the notice is tied to the input (`aria-describedby`), the
-/// input says it is invalid, and `autofocus` puts the caret back in the field:
-/// htmx focuses an `[autofocus]` element in swapped content. A wrapper carries
-/// the notice's id because [`notice`] renders its own paragraph and takes no
-/// attributes.
-///
-/// `method` and `action` are for a browser running without JavaScript. With
-/// `hx-post` alone, the form submitted as a GET to `/setup` and put the token
-/// in the URL. As a POST it carries no CSRF header, so the middleware refuses
-/// it with the styled page and the token goes nowhere.
-fn token_form(error: Option<String>) -> Html {
-    let invalid = error.is_some();
-    html! {
-        form id="setup-form"
-            hx-post="/setup"
-            hx-target="this"
-            hx-swap="outerHTML"
-            hx-disabled-elt="find button[type=submit]"
-            method="post"
-            action="/setup" {
-            @if let Some(text) = error {
-                div id="wp-setup-error" { (notice(Notice::Error, html! { (text) })) }
-            }
-            label for="setup-token" { "Personal access token" }
-            // `type=password` so a screen-shared or shoulder-surfed setup does
-            // not put the token on display; autocomplete is off because a
-            // browser password manager offering to save it would be storing a
-            // credential for github.com against this host.
-            input type="password"
-                id="setup-token"
-                name="token"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="github_pat_… or ghp_…"
-                aria-invalid=[invalid.then_some("true")]
-                aria-describedby=[invalid.then_some("wp-setup-error")]
-                autofocus[invalid]
-                required;
-            div class="wp-actions" {
-                button type="submit" { "Save token" }
-            }
-        }
-    }
+fn setup_form(error: Option<&str>) -> Html {
+    token_form(
+        &TokenForm {
+            id: "setup-form",
+            input_id: "setup-token",
+            post: "/setup",
+            target: "this",
+            label: "Save token",
+        },
+        error,
+    )
 }
 
 #[cfg(test)]
@@ -323,8 +291,8 @@ mod tests {
     /// submit a POST, which CSRF then refuses with the styled page.
     #[test]
     fn the_token_form_posts_natively_to_the_url_htmx_posts_to() {
-        for error in [None, Some("x".to_owned())] {
-            let out = token_form(error).into_string();
+        for error in [None, Some("x")] {
+            let out = setup_form(error).into_string();
             assert!(out.contains(r#"hx-post="/setup""#), "{out}");
             assert!(out.contains(r#" method="post" action="/setup">"#), "{out}");
         }
@@ -332,9 +300,9 @@ mod tests {
 
     #[test]
     fn a_clean_form_is_neither_invalid_nor_focused() {
-        let out = token_form(None).into_string();
+        let out = setup_form(None).into_string();
         assert!(!out.contains("aria-invalid"), "{out}");
         assert!(!out.contains("autofocus"), "{out}");
-        assert!(!out.contains("wp-setup-error"), "{out}");
+        assert!(!out.contains("setup-token-error"), "{out}");
     }
 }

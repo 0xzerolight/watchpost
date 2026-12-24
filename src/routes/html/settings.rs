@@ -9,7 +9,7 @@ use maud::{Html, html};
 
 use super::ui::{
     Notice, Placement, announced, empty_state, error_glyph, field, future_timestamp, notice,
-    plural, spinner, table_wrap, timestamp,
+    plural, spinner, swapped_notice, table_wrap, timestamp,
 };
 use crate::config::TokenSource;
 use crate::landing::{LANDING_PAGES, LandingPage};
@@ -26,11 +26,30 @@ use crate::types::RepoRow;
 ///
 /// Only the last four characters are ever rendered. That is enough to tell two
 /// tokens apart when rotating one, and it is all the page has any use for.
+///
+/// A refusal goes to the form, which ties it to the field; anything else, and
+/// a refusal in the one state that has no form, is a line above the panel.
 pub fn token_panel(slot: &GhSlot, msg: Option<(Notice, String)>) -> Html {
+    let (msg, error) = match msg {
+        Some((Notice::Error, text)) if slot.source != TokenSource::Env => (None, Some(text)),
+        other => (other, None),
+    };
+    let form = |label| {
+        token_form(
+            &TokenForm {
+                id: "token-form",
+                input_id: "settings-token",
+                post: "/settings/token",
+                target: "#token-panel",
+                label,
+            },
+            error.as_deref(),
+        )
+    };
     html! {
-        div id="token-panel" {
-            @if let Some((kind, text)) = msg {
-                (notice(kind, html! { (text) }))
+        div id="token-panel" tabindex="-1" {
+            @if let Some((kind, text)) = &msg {
+                (swapped_notice(*kind, html! { (text) }))
             }
             @match slot.source {
                 TokenSource::Env => p {
@@ -44,45 +63,79 @@ pub fn token_panel(slot: &GhSlot, msg: Option<(Notice, String)>) -> Html {
                         @if let Some(hint) = &slot.hint { " …" (hint) }
                         "."
                     }
-                    (token_form("Replace token"))
+                    (form("Replace token"))
                 }
                 TokenSource::Unset => {
                     p { "No token yet — watchpost cannot reach GitHub until one is saved." }
-                    (token_form("Save token"))
+                    (form("Save token"))
                 }
             }
         }
     }
 }
 
-/// The field itself. Swaps the whole panel, so the notice and the new hint
-/// arrive together.
-fn token_form(label: &str) -> Html {
+/// What differs between the two places a token is pasted: the setup page and
+/// the settings panel.
+pub struct TokenForm<'a> {
+    /// The form's own id.
+    pub id: &'a str,
+    /// The field's id; its error message is `{input_id}-error`.
+    pub input_id: &'a str,
+    /// The route the form posts to.
+    pub post: &'a str,
+    /// What the answer replaces: the form itself, or the panel around it, so
+    /// that a new hint arrives together with the notice.
+    pub target: &'a str,
+    /// The submit button's text.
+    pub label: &'a str,
+}
+
+/// The token field, on the setup page and in Settings alike. One function
+/// because the two copies had drifted: a token refused in Settings came back
+/// as an empty field with nothing marking it.
+///
+/// With an error, the notice is tied to the input (`aria-describedby`), the
+/// input says it is invalid, and `autofocus` puts the caret back in the field:
+/// htmx focuses an `[autofocus]` element in swapped content. A wrapper carries
+/// the notice's id because [`notice`] renders its own paragraph and takes no
+/// attributes.
+///
+/// `method` and `action` are for a browser running without JavaScript. With
+/// `hx-post` alone, the form submitted as a GET to the page it was on and put
+/// the token in the URL. As a POST it carries no CSRF header, so the middleware
+/// refuses it with the styled page and the token goes nowhere.
+pub fn token_form(form: &TokenForm, error: Option<&str>) -> Html {
+    let error_id = format!("{}-error", form.input_id);
+    let invalid = error.is_some();
     html! {
-        // `method` and `action` are for a browser without JavaScript: with
-        // `hx-post` alone the form submitted as a GET and put the token in the
-        // URL. As a POST it lacks the CSRF header and is refused, styled.
-        form hx-post="/settings/token"
-            hx-target="#token-panel"
+        form id=(form.id)
+            hx-post=(form.post)
+            hx-target=(form.target)
             hx-swap="outerHTML"
             hx-disabled-elt="find button[type=submit]"
             hx-indicator="#token-spinner"
             method="post"
-            action="/settings/token" {
-            label for="settings-token" { "Personal access token" }
-            // `type=password` so a screen-shared settings page does not put
-            // the token on display; autocomplete is off because a browser
-            // password manager offering to save it would be storing a
-            // github.com credential against this host.
+            action=(form.post) {
+            @if let Some(text) = error {
+                div id=(error_id) { (notice(Notice::Error, html! { (text) })) }
+            }
+            label for=(form.input_id) { "Personal access token" }
+            // `type=password` so a screen-shared or shoulder-surfed page does
+            // not put the token on display; autocomplete is off because a
+            // browser password manager offering to save it would be storing a
+            // credential for github.com against this host.
             input type="password"
-                id="settings-token"
+                id=(form.input_id)
                 name="token"
                 autocomplete="off"
                 spellcheck="false"
                 placeholder="github_pat_… or ghp_…"
+                aria-invalid=[invalid.then_some("true")]
+                aria-describedby=[invalid.then_some(&error_id)]
+                autofocus[invalid]
                 required;
             div class="wp-actions" {
-                button type="submit" { (label) }
+                button type="submit" id="token-save" { (form.label) }
                 (spinner("token-spinner"))
             }
         }
@@ -103,9 +156,9 @@ fn token_form(label: &str) -> Html {
 /// escape from and the default is simply the first option.
 pub fn landing_panel(selected: LandingPage, msg: Option<(Notice, String)>) -> Html {
     html! {
-        div id="landing-panel" {
+        div id="landing-panel" tabindex="-1" {
             @if let Some((kind, text)) = msg {
-                (notice(kind, html! { (text) }))
+                (swapped_notice(kind, html! { (text) }))
             }
             form hx-post="/settings/landing"
                 hx-target="#landing-panel"
@@ -127,7 +180,7 @@ pub fn landing_panel(selected: LandingPage, msg: Option<(Notice, String)>) -> Ht
                     "Where watchpost opens when you visit it without a path."
                 }
                 div class="wp-actions" {
-                    button type="submit" { "Save start page" }
+                    button type="submit" id="landing-save" { "Save start page" }
                     (spinner("landing-spinner"))
                 }
             }
@@ -198,9 +251,11 @@ impl ScheduleView {
 /// the form would be offering a change that silently reverts.
 pub fn schedule_panel(view: &ScheduleView, tz: Tz) -> Html {
     html! {
-        div id="schedule-panel" {
+        // "Use the default" is gone once it has worked, so the panel takes
+        // parked focus, as the sync panel does.
+        div id="schedule-panel" tabindex="-1" {
             @if let Some((kind, text)) = &view.msg {
-                (notice(*kind, html! { (text) }))
+                (swapped_notice(*kind, html! { (text) }))
             }
             @match view.source {
                 ScheduleSource::Env => p {
@@ -226,6 +281,11 @@ pub fn schedule_panel(view: &ScheduleView, tz: Tz) -> Html {
 /// new next-sync time arrive together.
 fn schedule_form(view: &ScheduleView) -> Html {
     let invalid = view.error.is_some();
+    let described_by = if invalid {
+        "settings-interval-error settings-interval-hint"
+    } else {
+        "settings-interval-hint"
+    };
     html! {
         // The save is the form's own request: htmx triggers a form on
         // `submit`, which is what Enter in the field raises.
@@ -245,14 +305,14 @@ fn schedule_form(view: &ScheduleView) -> Html {
                     autocomplete="off"
                     spellcheck="false"
                     aria-invalid=[invalid.then_some("true")]
-                    aria-describedby=[invalid.then_some("settings-interval-error")];
+                    aria-describedby=(described_by);
             }))
-            small class="wp-muted" {
+            small id="settings-interval-hint" class="wp-muted" {
                 "Terms add up: " code { "10m" } ", " code { "6h" } ", " code { "1d" } ", "
                 code { "1h 30m" } ". Units are m, h, d and w, between 5m and 14d."
             }
             div class="wp-actions" {
-                button type="submit" { "Save interval" }
+                button type="submit" id="schedule-save" { "Save interval" }
                 (spinner("schedule-spinner"))
                 // Only when there is something stored to clear. The button
                 // posts an empty interval rather than hitting a second route,
@@ -260,7 +320,7 @@ fn schedule_form(view: &ScheduleView) -> Html {
                 // way. It is not a submitter, so it does not carry the field's
                 // value along with it.
                 @if view.source == ScheduleSource::Database {
-                    button type="button" class="secondary"
+                    button type="button" id="schedule-default" class="secondary"
                         hx-post="/settings/schedule"
                         hx-vals=r#"{"interval": ""}"#
                         hx-target="#schedule-panel"
@@ -274,8 +334,8 @@ fn schedule_form(view: &ScheduleView) -> Html {
 
 /// The repo picker. Checkboxes are named `tracked` and carry the repo id, so
 /// a save posts `tracked=<id>&tracked=<id>…` — the unchecked ones are simply
-/// absent, which is why the handler diffs against the db rather than trusting
-/// the form to describe every repo.
+/// absent. A hidden `known=<id>` beside each box says the row was on the page,
+/// which is how the handler tells a cleared box from a repo it never offered.
 ///
 /// Refresh posts the same form as Save (`hx-include`), because it re-renders
 /// the picker and would otherwise throw away boxes the user has ticked but not
@@ -295,7 +355,11 @@ fn schedule_form(view: &ScheduleView) -> Html {
 /// The actions sit under the tables, where a reader who has just ticked the
 /// last row is. With no repos known there is nothing to save, so Refresh is
 /// the only action and the primary one.
-pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> Html {
+///
+/// `unsaved` says that `repos` carries ticks the db does not have. The boxes
+/// are rendered checked, so the browser sees nothing changed, and the refresh
+/// at the end of a sync would replace them without this mark.
+pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, unsaved: bool, tz: Tz) -> Html {
     let (tracked, untracked): (Vec<&RepoRow>, Vec<&RepoRow>) =
         repos.iter().partition(|repo| repo.tracked);
     html! {
@@ -303,6 +367,7 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> H
         // which is what Enter in a field raises. The same attributes on the
         // Save button would leave the keypress doing nothing at all.
         form id="repos-picker"
+            data-unsaved[unsaved]
             hx-post="/settings/repos"
             hx-target="this"
             hx-swap="outerHTML"
@@ -310,17 +375,8 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> H
             hx-indicator="#repos-spinner"
             method="post"
             action="/settings/repos" {
-            // A confirmation arrives inside this form's own outerHTML swap,
-            // where a `role="status"` node inserted with its text is not
-            // reliably announced; `announced` hands it to the shell's
-            // `#wp-live` instead. An error keeps `notice`'s `role="alert"`,
-            // which is assertive and is read on insertion.
             @if let Some((kind, text)) = msg {
-                @if matches!(kind, Notice::Error) {
-                    (notice(kind, text))
-                } @else {
-                    (announced(kind, text))
-                }
+                (swapped_notice(kind, text))
             }
             @if repos.is_empty() {
                 (empty_state("No repositories known yet — load them from GitHub.", None))
@@ -360,6 +416,18 @@ pub fn repos_picker(repos: &[RepoRow], msg: Option<(Notice, Html)>, tz: Tz) -> H
     }
 }
 
+/// The picker while the first discovery is still running. "No repositories
+/// known yet — load them from GitHub" asked for what was already happening, so
+/// this says that instead and offers nothing to press. The end of the sync
+/// swaps the real picker in over the same id.
+pub fn picker_loading() -> Html {
+    html! {
+        div id="repos-picker" {
+            p aria-busy="true" { "Loading your repositories…" }
+        }
+    }
+}
+
 /// One of the picker's two tables. `tracked` decides the Last synced column
 /// and the error glyph: an untracked repo is not being synced, so neither its
 /// last sync nor its last failure is news.
@@ -390,6 +458,7 @@ fn picker_table(label: &str, rows: &[&RepoRow], tracked: bool, tz: Tz) -> Html {
                             input type="checkbox" id=(format!("track-{}", repo.id))
                                 name="tracked" value=(repo.id)
                                 checked[repo.tracked];
+                            input type="hidden" name="known" value=(repo.id);
                         }
                         td {
                             label for=(format!("track-{}", repo.id)) { (repo.name) }
@@ -757,7 +826,7 @@ mod tests {
         assert!(out.contains("The shortest interval is 5m."), "{out}");
         assert!(out.contains(r#"aria-invalid="true""#), "{out}");
         assert!(
-            out.contains(r#"aria-describedby="settings-interval-error""#),
+            out.contains(r#"aria-describedby="settings-interval-error settings-interval-hint""#),
             "{out}"
         );
         assert!(out.contains(r#"id="settings-interval-error""#), "{out}");
@@ -779,6 +848,15 @@ mod tests {
         assert!(out.contains("1h 30m"), "{out}");
         assert!(out.contains("5m"), "{out}");
         assert!(out.contains("14d"), "{out}");
+        // And the field points at it, so it is heard as well as seen.
+        assert!(
+            out.contains(r#"aria-describedby="settings-interval-hint""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<small id="settings-interval-hint""#),
+            "{out}"
+        );
         assert!(out.contains("not scheduled"), "{out}");
     }
 
@@ -802,6 +880,92 @@ mod tests {
             out.contains(r#"<span id="schedule-spinner" class="htmx-indicator wp-spinner""#),
             "{out}"
         );
+    }
+
+    fn slot(source: TokenSource) -> GhSlot {
+        GhSlot {
+            client: None,
+            source,
+            hint: None,
+        }
+    }
+
+    /// A pressed button disables itself, which blurs it, and app.js puts focus
+    /// back by id. A button without one drops the reader at the top of the
+    /// page; the panel holds focus when the button left with the swap.
+    #[test]
+    fn every_settings_button_carries_the_id_focus_comes_back_to() {
+        let schedule = ScheduleView::current(
+            &resolved(
+                ScheduleSource::Database,
+                Schedule::Every(std::time::Duration::from_secs(3600)),
+                Some("1h"),
+            ),
+            None,
+            None,
+        );
+        for (panel, out, buttons) in [
+            (
+                "token-panel",
+                token_panel(&slot(TokenSource::Database), None),
+                &["token-save"][..],
+            ),
+            (
+                "landing-panel",
+                landing_panel(LandingPage::Repos, None),
+                &["landing-save"],
+            ),
+            (
+                "schedule-panel",
+                schedule_panel(&schedule, Tz::UTC),
+                &["schedule-save", "schedule-default"],
+            ),
+        ] {
+            let out = out.into_string();
+            assert!(
+                out.starts_with(&format!(r#"<div id="{panel}" tabindex="-1">"#)),
+                "{out}"
+            );
+            assert_eq!(out.matches("<button").count(), buttons.len(), "{out}");
+            for id in buttons {
+                assert!(out.contains(&format!(r#" id="{id}""#)), "{id}: {out}");
+            }
+        }
+    }
+
+    /// A confirmation inserted by a swap goes through the shell's live region,
+    /// in every panel alike.
+    #[test]
+    fn a_saved_notice_is_announced_and_carries_no_role() {
+        let saved = || Some((Notice::Success, "Saved.".to_owned()));
+        let schedule = ScheduleView::current(
+            &resolved(
+                ScheduleSource::Default,
+                Schedule::Cron("0 5 * * * *".into()),
+                None,
+            ),
+            None,
+            saved(),
+        );
+        for out in [
+            token_panel(&slot(TokenSource::Database), saved()),
+            landing_panel(LandingPage::Repos, saved()),
+            schedule_panel(&schedule, Tz::UTC),
+        ] {
+            let out = out.into_string();
+            assert!(out.contains("data-announce>Saved."), "{out}");
+            assert!(!out.contains("role="), "{out}");
+        }
+    }
+
+    /// With the token owned by the environment there is no field to tie a
+    /// refusal to, so it must not disappear with the form.
+    #[test]
+    fn a_refusal_without_a_form_is_still_shown() {
+        let msg = Some((Notice::Error, "Refused.".to_owned()));
+        let out = token_panel(&slot(TokenSource::Env), msg).into_string();
+        assert!(out.contains(r#"role="alert">Refused."#), "{out}");
+        assert!(!out.contains("<form"), "{out}");
     }
 
     #[test]
@@ -842,6 +1006,7 @@ mod tests {
         let out = repos_picker(
             &[repo("octo/x", Some("2026-08-17T09:05:00Z"), None)],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();
@@ -860,6 +1025,7 @@ mod tests {
         let out = repos_picker(
             &[repo("octo/x", Some("2026-08-17T09:05:00Z"), None)],
             None,
+            false,
             Tz::Europe__Madrid,
         )
         .into_string();
@@ -868,7 +1034,7 @@ mod tests {
 
     #[test]
     fn picker_makes_the_repo_name_the_checkbox_label() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // The name cell *is* the label, so the whole name is a click target
         // rather than a 16px box beside it — and the visible text is the
@@ -887,8 +1053,13 @@ mod tests {
 
     #[test]
     fn picker_uses_the_shared_error_glyph() {
-        let out =
-            repos_picker(&[repo("octo/x", None, Some("github 502"))], None, Tz::UTC).into_string();
+        let out = repos_picker(
+            &[repo("octo/x", None, Some("github 502"))],
+            None,
+            false,
+            Tz::UTC,
+        )
+        .into_string();
 
         // The hand-rolled glyph was pointer-only; the shared one is focusable
         // and named.
@@ -902,7 +1073,7 @@ mod tests {
 
     #[test]
     fn picker_actions_carry_ids_and_one_spinner() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         assert!(out.contains(r#"<div class="wp-actions">"#), "{out}");
         assert!(out.contains(r#"id="repos-save""#), "{out}");
@@ -920,7 +1091,7 @@ mod tests {
 
     #[test]
     fn picker_actions_disable_themselves_while_they_run() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // Both actions re-render the picker they live in; a second press mid
         // flight races the swap that is about to replace them. The save request
@@ -942,7 +1113,7 @@ mod tests {
 
     #[test]
     fn picker_form_posts_itself_so_enter_saves() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
 
         // The save is the form's request, not the button's: htmx triggers a
         // form on `submit`, which is what Enter in a field raises. Hang the
@@ -969,7 +1140,7 @@ mod tests {
 
     #[test]
     fn picker_empty_uses_the_shared_empty_state() {
-        let out = repos_picker(&[], None, Tz::UTC).into_string();
+        let out = repos_picker(&[], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(
                 r#"<div class="wp-empty"><p>No repositories known yet — load them from GitHub.</p></div>"#
@@ -984,7 +1155,7 @@ mod tests {
     /// this wrapper instead.
     #[test]
     fn picker_table_scrolls_inside_its_own_wrapper() {
-        let out = repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(r#"<div class="overflow-auto wp-table-wrap"><table class="wp-picker" aria-label="Tracked repositories">"#),
             "{out}"
@@ -1271,11 +1442,6 @@ mod tests {
     /// CSRF refuses with the styled page, which at least says it failed.
     #[test]
     fn every_settings_form_posts_natively_to_its_own_htmx_url() {
-        let slot = |source: TokenSource| GhSlot {
-            client: None,
-            source,
-            hint: None,
-        };
         let schedule = ScheduleView::current(
             &resolved(
                 ScheduleSource::Database,
@@ -1290,7 +1456,7 @@ mod tests {
             token_panel(&slot(TokenSource::Unset), None),
             landing_panel(LandingPage::Repos, None),
             schedule_panel(&schedule, Tz::UTC),
-            repos_picker(&[repo("octo/x", None, None)], None, Tz::UTC),
+            repos_picker(&[repo("octo/x", None, None)], None, false, Tz::UTC),
         ];
         let mut seen = 0;
         for out in pages.map(Html::into_string) {
@@ -1315,6 +1481,7 @@ mod tests {
                 pick(3, "octo/c", true),
             ],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();
@@ -1341,7 +1508,8 @@ mod tests {
     fn an_untracked_row_has_no_last_synced_cell() {
         let mut stale = pick(1, "octo/a", false);
         stale.last_synced_at = Some("2026-08-17T09:05:00Z".to_owned());
-        let out = repos_picker(&[stale, pick(2, "octo/b", false)], None, Tz::UTC).into_string();
+        let out =
+            repos_picker(&[stale, pick(2, "octo/b", false)], None, false, Tz::UTC).into_string();
 
         assert!(!out.contains("<time"), "{out}");
         assert!(!out.contains("never"), "{out}");
@@ -1352,7 +1520,7 @@ mod tests {
     /// on the one screen that exists to pick from it would be a trap.
     #[test]
     fn with_nothing_tracked_the_list_starts_open() {
-        let out = repos_picker(&[pick(1, "octo/a", false)], None, Tz::UTC).into_string();
+        let out = repos_picker(&[pick(1, "octo/a", false)], None, false, Tz::UTC).into_string();
         assert!(
             out.contains(r#"<details class="wp-picker-more" open>"#),
             "{out}"
@@ -1365,8 +1533,13 @@ mod tests {
     /// page-width from its repo on a desktop.
     #[test]
     fn the_sync_error_sits_beside_the_name() {
-        let out =
-            repos_picker(&[repo("octo/x", None, Some("github 502"))], None, Tz::UTC).into_string();
+        let out = repos_picker(
+            &[repo("octo/x", None, Some("github 502"))],
+            None,
+            false,
+            Tz::UTC,
+        )
+        .into_string();
         assert!(
             out.contains(r#"octo/x</label> <span class="wp-danger""#),
             "{out}"
@@ -1383,7 +1556,7 @@ mod tests {
         fork.fork = true;
         let mut archived = pick(2, "octo/b", true);
         archived.archived = true;
-        let out = repos_picker(&[fork, archived], None, Tz::UTC).into_string();
+        let out = repos_picker(&[fork, archived], None, false, Tz::UTC).into_string();
 
         assert!(
             out.contains(r#"octo/a</label> <span class="wp-tag">fork</span>"#),
@@ -1399,7 +1572,7 @@ mod tests {
     /// the primary one.
     #[test]
     fn with_no_repos_refresh_is_the_only_and_primary_action() {
-        let out = repos_picker(&[], None, Tz::UTC).into_string();
+        let out = repos_picker(&[], None, false, Tz::UTC).into_string();
         assert!(!out.contains("repos-save"), "{out}");
         assert!(
             out.contains(
@@ -1417,6 +1590,7 @@ mod tests {
         let out = repos_picker(
             &[pick(1, "octo/a", false), pick(2, "octo/b", true)],
             None,
+            false,
             Tz::UTC,
         )
         .into_string();
