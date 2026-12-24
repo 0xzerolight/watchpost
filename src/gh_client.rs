@@ -35,8 +35,6 @@ const STAR_ACCEPT: &str = "application/vnd.github.star+json";
 /// struct serves both.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrafficSeries {
-    pub count: i64,
-    pub uniques: i64,
     #[serde(rename = "views", alias = "clones")]
     pub days: Vec<TrafficDay>,
 }
@@ -202,41 +200,24 @@ impl GhClient {
         self.paginate(&format!("repos/{name}/releases")).await
     }
 
-    /// Fetch up to `max_pages` pages of stargazers starting at
-    /// `start_page`, sending the `star+json` accept header GitHub requires
-    /// to include `starred_at`. Returns `(stars, more)` where `more` is
-    /// true if a further page remains unfetched.
-    pub async fn stargazer_pages(
+    /// Fetch one page of stargazers, sending the `star+json` accept header
+    /// GitHub requires to include `starred_at`. Returns `(stars, more)` where
+    /// `more` is true if a further page remains.
+    ///
+    /// One page per call, unlike the other listings: the collector spends a
+    /// page budget shared across repos, so it does the paging.
+    pub async fn stargazer_page(
         &self,
         name: &str,
-        start_page: u32,
-        max_pages: u32,
+        page: u32,
     ) -> Result<(Vec<GhStar>, bool), GhError> {
-        let mut all = Vec::new();
-        let mut page = start_page;
-        let mut fetched = 0u32;
-        let mut more = false;
+        let mut url = self.join(&format!("repos/{name}/stargazers"))?;
+        url.query_pairs_mut()
+            .append_pair("per_page", "100")
+            .append_pair("page", &page.to_string());
 
-        while fetched < max_pages {
-            let mut url = self.join(&format!("repos/{name}/stargazers"))?;
-            url.query_pairs_mut()
-                .append_pair("per_page", "100")
-                .append_pair("page", &page.to_string());
-
-            let (items, next): (Vec<GhStar>, _) = self.get_page(&url, Some(STAR_ACCEPT)).await?;
-            all.extend(items);
-            fetched += 1;
-
-            match next {
-                Some(_) if fetched < max_pages => page += 1,
-                Some(_) => {
-                    more = true;
-                }
-                None => break,
-            }
-        }
-
-        Ok((all, more))
+        let (stars, next) = self.get_page(&url, Some(STAR_ACCEPT)).await?;
+        Ok((stars, next.is_some()))
     }
 
     fn join(&self, path: &str) -> Result<Url, GhError> {

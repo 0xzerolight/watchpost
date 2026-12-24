@@ -496,7 +496,7 @@ pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result
                 break;
             }
 
-            let fetched = gh.stargazer_pages(&repo.name, page, 1).await;
+            let fetched = gh.stargazer_page(&repo.name, page).await;
             remaining -= 1;
             match fetched {
                 Ok((stars, more)) => {

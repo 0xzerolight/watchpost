@@ -115,7 +115,7 @@ async fn stargazers_sends_star_accept_header() {
         .await;
 
     let gh = client_for(&server);
-    let (stars, more) = gh.stargazer_pages("octo/repo", 1, 1).await.unwrap();
+    let (stars, more) = gh.stargazer_page("octo/repo", 1).await.unwrap();
     assert_eq!(stars.len(), 1);
     assert!(!more);
 
@@ -175,7 +175,7 @@ async fn client_error_is_not_retried() {
         .await;
 
     let gh = client_for(&server);
-    let err = gh.stargazer_pages("octo/capped", 1, 1).await.unwrap_err();
+    let err = gh.stargazer_page("octo/capped", 1).await.unwrap_err();
     assert!(
         matches!(err, GhError::Status { status: 422, .. }),
         "got {err:?}"
