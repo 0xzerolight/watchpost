@@ -49,6 +49,9 @@ impl GhError {
             GhError::NotFound { .. } => {
                 "Not found on GitHub, or the token has no access.".to_owned()
             }
+            GhError::Status { status: 401, .. } => {
+                "GitHub rejected the token; it may have expired or been revoked.".to_owned()
+            }
             GhError::Status { status, .. } => format!("GitHub returned an error ({status})."),
             GhError::Network(_) => "Could not reach GitHub.".to_owned(),
             GhError::Decode { .. } => "GitHub returned an unexpected response.".to_owned(),
@@ -295,6 +298,15 @@ mod tests {
             }
             .user_message(),
             "GitHub returned an error (502)."
+        );
+
+        let rejected = GhError::Status {
+            status: 401,
+            url: url.clone(),
+        };
+        assert_eq!(
+            rejected.user_message(),
+            "GitHub rejected the token; it may have expired or been revoked."
         );
 
         let decode = GhError::Decode {

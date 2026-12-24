@@ -47,6 +47,11 @@ pub enum SyncStatus {
 pub enum CycleAbort {
     /// GitHub's rate limit closed the gate, which reopens at `until`.
     RateLimited { until: DateTime<Utc> },
+    /// GitHub answered 401: the token expired or was revoked, and no repo can
+    /// sync until it is replaced.
+    TokenRejected,
+    /// Not one request for a repo got through to GitHub.
+    Unreachable,
     /// The cycle could not read its own repo list. The detail is in the log
     /// line written where it happened, and only there.
     Failed,

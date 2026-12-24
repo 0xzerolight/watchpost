@@ -42,8 +42,11 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
   that finds another repo's id at the stored name writes nothing.
 - A per-repo failure records `last_error` and an exponential `backoff_until` and the loop moves on;
   one broken repo does not cost the others their pass. Partial success still writes what it got.
-- A rate-limit response is different: it closes the rate gate and aborts the whole cycle, because
-  the budget is global and the remaining repos would only fail too.
+- A failure that is not the repo's own aborts the whole cycle instead, because the remaining repos
+  would only fail too: a rate-limit response, which also closes the rate gate until the limit ends;
+  a rejected token (401); or a repo for which GitHub could not be reached at all. None of them
+  counts towards a repo's backoff, so the next cycle tries every repo again. The last two leave
+  `last_error` on the repos the cycle did not reach. Saving a new token clears every backoff.
 - Writes are day-keyed, NULL-safe, monotonic upserts. A repeated pass on the same UTC day overwrites
   rather than double-counts, so a manual sync is always safe.
 

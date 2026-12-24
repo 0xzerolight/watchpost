@@ -7,10 +7,14 @@
 //!    on that repo's row (`last_error` + exponential `backoff_until`) and the
 //!    loop moves on. A repo whose endpoints partially failed still gets the
 //!    pieces that succeeded written.
-//! 2. **A rate limit costs everybody.** Primary/secondary limits are global to
-//!    the token, so they close [`RateGate`](crate::ratelimit::RateGate) and
-//!    abort the cycle immediately instead of burning the remaining budget on
-//!    requests that will also fail.
+//! 2. **A failure that is not the repo's costs no repo a backoff.** A rate
+//!    limit, a rejected token and an unreachable GitHub fail every repo alike,
+//!    so they abort the cycle instead of burning requests that will also fail
+//!    ([`cycle_abort`]). A limit closes
+//!    [`RateGate`](crate::ratelimit::RateGate) until it ends; the other two
+//!    leave `last_error` on the repos not reached, and the next cycle tries
+//!    them all again. Charging them to the repos would keep each one waiting
+//!    for up to a day after the token or the network was back.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -40,8 +44,8 @@ pub struct CycleReport {
     pub repos_skipped: u32,
     /// How many repos were tracked when the cycle read its list.
     pub repos_tracked: u32,
-    /// Set when the cycle stopped early: a rate limit, or a repo list it could
-    /// not read. A kind rather than a message, so the sync panel can render the
+    /// Set when the cycle stopped early: a failure that hits every repo alike,
+    /// or a repo list it could not read. A kind rather than a message, so the sync panel can render the
     /// deadline in the display zone and never sees a database error's text.
     pub aborted: Option<CycleAbort>,
 }
@@ -91,7 +95,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
         return report;
     }
 
-    discover(&state, &gh).await;
+    let discovery = discover(&state, &gh).await;
 
     let tracked = match state.db.call(|c| queries::tracked_repos(c)).await {
         Ok(repos) => repos,
@@ -105,8 +109,18 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
     };
     report.repos_tracked = u32::try_from(tracked.len()).unwrap_or(u32::MAX);
 
-    for repo in tracked {
-        if in_backoff(&repo) {
+    // Any other discovery failure falls through: the per-repo calls keep the
+    // tracked repos going without a fresh list.
+    if let Err(e) = &discovery
+        && let Some(abort) = cycle_abort(e)
+    {
+        stop_cycle(&state, &mut report, e, abort, &tracked).await;
+        finish(&state, &report, failed);
+        return report;
+    }
+
+    for (i, repo) in tracked.iter().enumerate() {
+        if in_backoff(repo) {
             info!(repo = %repo.name, "skipped: in backoff");
             report.repos_skipped += 1;
             continue;
@@ -114,7 +128,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
         // Read per repo, not once per cycle: a long cycle can cross midnight,
         // and the repos after the crossing belong on the new day.
         let today = Utc::now().format("%Y-%m-%d").to_string();
-        match sync_one_repo(&state, &gh, &repo, &today).await {
+        match sync_one_repo(&state, &gh, repo, &today).await {
             Ok(None) => {
                 let (id, now) = (repo.id, Utc::now().to_rfc3339());
                 if let Err(e) = state
@@ -132,19 +146,21 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 // Only a total failure feeds the exponential backoff — a repo
                 // with one permanently broken endpoint would otherwise walk its
                 // streak to the 24h cap and take its first real failure there.
-                record_partial(&state, &repo, &partial).await;
+                record_partial(&state, repo, &partial).await;
                 report.repos_failed += 1;
                 failed.push((repo.name.clone(), partial));
             }
             Err(e) => {
-                // A rate limit is the token's, not the repo's: close the gate
-                // and stop rather than blaming (and backing off) this repo.
+                // Not this repo's failure: stop rather than blaming (and
+                // backing off) it and every repo after it. A network error
+                // counts only here, where it means no endpoint could be
+                // reached; one that timed out alone is a partial sync.
                 if let AppError::Gh(gh) = &e
-                    && let Some(until) = gate_deadline(gh)
+                    && let Some(abort) = cycle_abort(gh).or_else(|| {
+                        matches!(gh, GhError::Network(_)).then_some(CycleAbort::Unreachable)
+                    })
                 {
-                    state.gate.block_until(until);
-                    warn!(repo = %repo.name, %until, error = %e, "rate limited: aborting cycle");
-                    report.aborted = Some(CycleAbort::RateLimited { until });
+                    stop_cycle(&state, &mut report, gh, abort, &tracked[i..]).await;
                     break;
                 }
                 // `last_error` is rendered in a tooltip and in the sync
@@ -154,7 +170,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 let streak = u32::try_from(repo.error_streak).unwrap_or(0);
                 let until = (Utc::now() + repo_backoff(streak)).to_rfc3339();
                 warn!(repo = %repo.name, error = %e, "sync failed");
-                record_err(&state, &repo, &msg, &until).await;
+                record_err(&state, repo, &msg, &until).await;
                 report.repos_failed += 1;
                 failed.push((repo.name.clone(), msg));
             }
@@ -169,16 +185,13 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
         warn!(error = %e, "delta recompute failed");
     }
 
-    // A closed gate means every further request would fail; skip backfill.
+    // Whatever stopped the cycle would fail every backfill request too.
     if report.aborted.is_none()
         && let Err(e) = backfill_stars(&state).await
     {
-        match gate_deadline(&e) {
-            Some(until) => {
-                state.gate.block_until(until);
-                warn!(%until, error = %e, "rate limited during star backfill");
-                report.aborted = Some(CycleAbort::RateLimited { until });
-            }
+        match cycle_abort(&e) {
+            // No repo to note it on: this cycle's syncs are already done.
+            Some(abort) => stop_cycle(&state, &mut report, &e, abort, &[]).await,
             None => warn!(error = %e, "star backfill failed"),
         }
     }
@@ -198,7 +211,9 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 /// (metadata only — the `tracked` flag is the user's, never ours) and hide the
 /// tracked repos GitHub no longer lists. On failure, change nothing: a 500
 /// must never be read as "all your repos vanished". The per-repo meta call in
-/// [`sync_one_repo`] keeps metadata fresh in the meantime.
+/// [`sync_one_repo`] keeps metadata fresh in the meantime. The error is
+/// returned as well as logged, because a rate limit or a rejected token met
+/// here ends the cycle.
 ///
 /// A `200 []` (PAT rotated without repo scope) or a truncated page list that
 /// drops every tracked repo would hide the whole tracked set at once. So an
@@ -206,17 +221,17 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 /// as untrustworthy and hides nothing. Narrower glitches are self-healing:
 /// [`queries::upsert_repo`] clears `hidden`, so a repo the next listing does
 /// include comes straight back.
-async fn discover(state: &AppState, gh: &GhClient) {
+async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
     let discovered = match gh.user_repos().await {
         Ok(repos) => repos,
         Err(e) => {
             warn!(error = %e, "repo discovery failed; keeping the current repo list");
-            return;
+            return Err(e);
         }
     };
     if discovered.is_empty() {
         warn!("discovery returned an empty repo list; refusing to hide tracked repos");
-        return;
+        return Ok(());
     }
     let seen: HashSet<i64> = discovered.iter().map(|r| r.id).collect();
     let hidden = state
@@ -254,13 +269,62 @@ async fn discover(state: &AppState, gh: &GhClient) {
         }
         Err(e) => warn!(error = %e, "discovery write failed"),
     }
+    Ok(())
+}
+
+/// Stop the cycle over a failure every repo would share.
+///
+/// Only a rate limit closes the gate: it names the moment requests work again.
+/// A token or a network can be back at any time, so the next cycle just tries.
+///
+/// `unsynced` are the tracked repos this cycle will now not reach, the one that
+/// met the failure included. For anything but a rate limit each gets the reason
+/// as its `last_error`, which is what the dashboard's failed-sync line counts;
+/// without it a dead token would leave every page looking healthy. Repos in
+/// backoff keep the error that put them there: this cycle would have passed
+/// them over anyway.
+async fn stop_cycle(
+    state: &AppState,
+    report: &mut CycleReport,
+    e: &GhError,
+    abort: CycleAbort,
+    unsynced: &[RepoRow],
+) {
+    warn!(error = %e, reason = ?abort, "aborting cycle");
+    report.aborted = Some(abort);
+    if let CycleAbort::RateLimited { until } = abort {
+        state.gate.block_until(until);
+        return;
+    }
+
+    let ids: Vec<i64> = unsynced
+        .iter()
+        .filter(|r| !in_backoff(r))
+        .map(|r| r.id)
+        .collect();
+    let msg = e.user_message();
+    let noted = state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            for id in ids {
+                queries::record_sync_aborted(&tx, id, &msg)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = noted {
+        warn!(error = %e, "recording the aborted cycle failed");
+    }
 }
 
 /// Fetch every endpoint for one repo, then write whatever came back.
 ///
 /// * `Ok(None)` — everything succeeded.
 /// * `Ok(Some(msg))` — some endpoints failed; the rest was written.
-/// * `Err(_)` — nothing usable came back (or the write failed).
+/// * `Err(_)` — nothing usable came back (or the write failed). A
+///   [`GhError::Network`] here means that no endpoint could be reached.
 async fn sync_one_repo(
     state: &AppState,
     gh: &GhClient,
@@ -271,14 +335,14 @@ async fn sync_one_repo(
     let mut errs: Vec<(&'static str, GhError)> = Vec::new();
     let mut attempted = 0usize;
 
-    // A rate limit is global, so it bubbles out at once instead of being
-    // collected as one more per-endpoint failure.
+    // A rate limit or a rejected token is global, so it bubbles out at once
+    // instead of being collected as one more per-endpoint failure.
     macro_rules! fetch {
         ($label:literal, $call:expr) => {{
             attempted += 1;
             match $call.await {
                 Ok(v) => Some(v),
-                Err(e) if gate_deadline(&e).is_some() => return Err(AppError::Gh(e)),
+                Err(e) if cycle_abort(&e).is_some() => return Err(AppError::Gh(e)),
                 Err(e) => {
                     errs.push(($label, e));
                     None
@@ -309,9 +373,14 @@ async fn sync_one_repo(
     let paths = fetch!("paths", gh.traffic_paths(name));
     let releases = fetch!("releases", gh.releases(name));
 
-    // Nothing at all came back — the repo is gone, renamed, or unreadable.
+    // Nothing at all came back — the repo is gone, renamed, or unreadable. An
+    // error GitHub answered with is reported ahead of a network one: it proves
+    // GitHub was reached, so the failure is this repo's and not the network's.
     if errs.len() == attempted {
-        return Err(AppError::Gh(errs.remove(0).1));
+        let answered = errs
+            .iter()
+            .position(|(_, e)| !matches!(e, GhError::Network(_)));
+        return Err(AppError::Gh(errs.swap_remove(answered.unwrap_or(0)).1));
     }
 
     // GHCR container pulls: supplementary, deliberately outside `attempted` —
@@ -452,8 +521,8 @@ pub async fn backfill_stars(state: &AppState) -> Result<(), GhError> {
 
 /// [`backfill_stars`] with an explicit page budget (tests inject a small one).
 ///
-/// Only a rate limit returns `Err` — it stops the whole backfill, since the
-/// limit applies to every repo. Any other failure is logged and the next repo
+/// Only a failure that ends the cycle ([`cycle_abort`]) returns `Err` — it
+/// stops the whole backfill, since it applies to every repo. Any other failure is logged and the next repo
 /// is tried. A repo truncated by the budget is deliberately *not* marked
 /// synced: it restarts from page 1 next cycle, which is idempotent because the
 /// star upsert keeps the larger value per day.
@@ -523,7 +592,7 @@ pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result
                     mark_synced(state, &repo).await;
                     break;
                 }
-                Err(e) if gate_deadline(&e).is_some() => return Err(e),
+                Err(e) if cycle_abort(&e).is_some() => return Err(e),
                 Err(e) => {
                     warn!(repo = %repo.name, error = %e, "star backfill failed; next repo");
                     break;
@@ -598,6 +667,18 @@ pub(crate) fn gate_deadline(e: &GhError) -> Option<DateTime<Utc>> {
             Some(Utc::now() + wait)
         }
         _ => None,
+    }
+}
+
+/// Why `e` ends the whole cycle, or `None` when it is one repo's or one
+/// endpoint's.
+///
+/// A single network error is deliberately `None`: one timed-out request is weak
+/// evidence, so [`run_cycle`] waits for a repo none of whose endpoints answered.
+fn cycle_abort(e: &GhError) -> Option<CycleAbort> {
+    match e {
+        GhError::Status { status: 401, .. } => Some(CycleAbort::TokenRejected),
+        _ => gate_deadline(e).map(|until| CycleAbort::RateLimited { until }),
     }
 }
 
