@@ -1227,7 +1227,7 @@ async fn the_header_places_the_repo_and_links_onward() {
         "{first}"
     );
     assert!(
-        first.contains(r#"<a href="http://127.0.0.1:1/octo/aaa" rel="noopener noreferrer">GitHub"#),
+        first.contains(r#"<a href="http://127.0.0.1:1/octo/aaa" rel="noopener noreferrer" class="wp-small">GitHub"#),
         "{first}"
     );
     assert!(

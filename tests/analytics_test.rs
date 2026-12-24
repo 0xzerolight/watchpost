@@ -722,10 +722,7 @@ async fn a_feed_cut_at_its_row_cap_says_so() {
         20,
         "{body}"
     );
-    assert!(
-        body.contains("Older changes are on each repository's page."),
-        "{body}"
-    );
+    assert!(body.contains("Showing the 20 newest changes."), "{body}");
 }
 
 #[tokio::test]
@@ -738,7 +735,7 @@ async fn a_feed_with_room_to_spare_is_not_marked_cut() {
     let body = h.body("/analytics").await;
 
     assert!(body.contains("+3 stars"), "{body}");
-    assert!(!body.contains("Older changes"), "{body}");
+    assert!(!body.contains("newest changes"), "{body}");
 }
 
 // ---------------------------------------------------------------------------
