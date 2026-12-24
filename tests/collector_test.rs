@@ -3,7 +3,8 @@
 //! never cost the others their data, and a rate limit must stop the whole
 //! cycle rather than burning the remaining budget.
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -13,14 +14,14 @@ use url::Url;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use chrono_tz::Tz;
+use common::{dead_base, gh_repo, mount_json, repo_json, state_without_a_token, store_repo, today};
 use watchpost::collector::{CycleReport, backfill_stars_with_budget, run_cycle, try_run_cycle};
-use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
+use watchpost::config::TokenSource;
+use watchpost::db::queries;
 use watchpost::gh_client::GhClient;
 use watchpost::routes::setup::apply_token;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
-use watchpost::types::{AssetSnapshot, GhRepo, PopularKind};
+use watchpost::types::{AssetSnapshot, PopularKind};
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
@@ -33,80 +34,12 @@ const ID_C: i64 = 3;
 // Fixtures
 // ---------------------------------------------------------------------------
 
-fn repo_json(id: i64, name: &str) -> Value {
-    json!({
-        "id": id,
-        "full_name": name,
-        "description": "desc",
-        "homepage": null,
-        "archived": false,
-        "fork": false,
-        "stargazers_count": 10,
-        "forks_count": 4,
-        "subscribers_count": 3,
-        "open_issues_count": 5,
-    })
-}
-
-fn gh_repo(id: i64, name: &str) -> GhRepo {
-    serde_json::from_value(repo_json(id, name)).unwrap()
-}
-
 fn state_for(server: &MockServer) -> Arc<AppState> {
-    let base: Url = server.uri().parse().unwrap();
-    let cfg = Config {
-        github_token: Some("t".into()),
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base.clone()),
-        timezone: Tz::UTC,
-    };
-    Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("t", base).unwrap()),
-        Some("t"),
-        TokenSource::Env,
-    ))
-}
-
-/// The same harness with no token, for the install that has not been set up.
-fn state_without_a_token() -> Arc<AppState> {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let cfg = Config {
-        github_token: None,
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base),
-        timezone: Tz::UTC,
-    };
-    Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        None,
-        None,
-        TokenSource::Unset,
-    ))
+    common::state(server.uri().parse().unwrap())
 }
 
 async fn seed_tracked(state: &AppState, id: i64, name: &str) {
-    let repo = gh_repo(id, name);
-    state
-        .db
-        .call(move |c| {
-            queries::upsert_repo(c, &repo)?;
-            queries::set_tracked(c, id, true)
-        })
-        .await
-        .unwrap();
+    store_repo(&state.db, gh_repo(id, name), true).await;
 }
 
 /// Mount `/user/repos` returning exactly `repos` (single page).
@@ -114,14 +47,6 @@ async fn mount_discovery(server: &MockServer, repos: Vec<Value>) {
     Mock::given(method("GET"))
         .and(path("/user/repos"))
         .respond_with(ResponseTemplate::new(200).set_body_json(Value::Array(repos)))
-        .mount(server)
-        .await;
-}
-
-async fn mount_json(server: &MockServer, p: String, body: Value) {
-    Mock::given(method("GET"))
-        .and(path(p))
-        .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(server)
         .await;
 }
@@ -257,10 +182,6 @@ type Counters = (
     Option<i64>,
     Option<i64>,
 );
-
-fn today() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
-}
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -1484,10 +1405,9 @@ async fn a_token_rejected_at_discovery_costs_no_repo_request() {
 /// backoff runs out.
 #[tokio::test]
 async fn an_unreachable_github_stops_the_cycle_without_backing_off_a_repo() {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let state = state_without_a_token();
+    let state = state_without_a_token(dead_base());
     state.install_token(
-        GhClient::new("t", base).unwrap(),
+        GhClient::new("t", dead_base()).unwrap(),
         "t",
         TokenSource::Database,
     );
@@ -1967,7 +1887,7 @@ async fn try_run_cycle_runs_when_guard_free() {
 /// did nothing — the status has to stay untouched.
 #[tokio::test]
 async fn a_cycle_without_a_token_does_nothing_and_leaves_the_status_idle() {
-    let state = state_without_a_token();
+    let state = state_without_a_token(dead_base());
 
     let report = run_cycle(Arc::clone(&state)).await;
 
@@ -1982,7 +1902,7 @@ async fn a_cycle_without_a_token_does_nothing_and_leaves_the_status_idle() {
 /// unconfigured install has nothing to backfill from.
 #[tokio::test]
 async fn the_star_backfill_without_a_token_is_a_no_op() {
-    let state = state_without_a_token();
+    let state = state_without_a_token(dead_base());
     seed_tracked(&state, ID_A, REPO_A).await;
 
     assert!(

@@ -8,90 +8,47 @@
 //! And a token GitHub rejects must not be saved: a stored bad token would
 //! leave the install past the gate and collecting nothing.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt;
 use url::Url;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
-use chrono_tz::Tz;
+use common::{
+    Harness, TOKEN, body_string, config, dead_base, mock_rate_limit, state_with,
+    state_without_a_token, with_csrf,
+};
 use watchpost::config::{Config, TokenSource};
-use watchpost::db::{Db, queries};
-use watchpost::gh_client::GhClient;
-use watchpost::routes::router;
-use watchpost::state::AppState;
-
-/// A well-formed CSRF token: 64 lowercase hex chars.
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+use watchpost::db::queries;
 
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
 
-struct Harness {
-    app: Router,
-    state: Arc<AppState>,
-}
-
-fn config_for(base: Url) -> Config {
-    Config {
-        github_token: None,
-        cron_schedule: None,
-        db_path: PathBuf::from(":memory:"),
-        host: "127.0.0.1".into(),
-        port: 8080,
-        log_level: "info".into(),
-        github_api_base: base.clone(),
-        github_page_base: Some(base),
-        timezone: Tz::UTC,
-    }
-}
-
 /// An install nobody has given a token to, pointed at `base` for the moment
 /// one is submitted.
 fn unconfigured(base: Url) -> Harness {
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        config_for(base),
-        None,
-        None,
-        TokenSource::Unset,
-    ));
-    Harness {
-        app: router(Arc::clone(&state)),
-        state,
-    }
+    Harness::over(state_without_a_token(base))
 }
 
 /// The same, pointed at an address nothing is listening on: proof that a
 /// request was never attempted, not merely that it failed.
 fn unconfigured_offline() -> Harness {
-    unconfigured("http://127.0.0.1:1/".parse().unwrap())
+    unconfigured(dead_base())
 }
 
 /// An install that already has a token, for the paths that only apply after
 /// setup is done.
 fn configured() -> Harness {
-    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
-    let mut cfg = config_for(base.clone());
-    cfg.github_token = Some("ghp_env0000".into());
-    let state = Arc::new(AppState::new(
-        Db::open_in_memory().unwrap(),
-        cfg,
-        Some(GhClient::new("ghp_env0000", base).unwrap()),
-        Some("ghp_env0000"),
-        TokenSource::Env,
-    ));
-    Harness {
-        app: router(Arc::clone(&state)),
-        state,
-    }
+    let cfg = Config {
+        github_token: Some("ghp_env0000".into()),
+        ..config(dead_base())
+    };
+    Harness::over(state_with(cfg, Some("ghp_env0000"), TokenSource::Env))
 }
 
 fn rate_limit_body() -> serde_json::Value {
@@ -102,33 +59,12 @@ fn rate_limit_body() -> serde_json::Value {
     })
 }
 
-/// A `/rate_limit` answering `status` — the endpoint the setup page probes.
-async fn mock_rate_limit(status: u16, body: serde_json::Value) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/rate_limit"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
-    server
-}
-
 impl Harness {
-    async fn get(&self, uri: &str) -> axum::response::Response {
-        self.app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-    }
-
     async fn post_form(&self, uri: &str, body: &str) -> axum::response::Response {
         self.app
             .clone()
             .oneshot(
-                Request::post(uri)
-                    .header("cookie", format!("wp_csrf_http={TOKEN}"))
-                    .header("x-csrf-token", TOKEN)
+                with_csrf(Request::post(uri), TOKEN)
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(body.to_owned()))
                     .unwrap(),
@@ -159,13 +95,6 @@ impl Harness {
             .await
             .unwrap()
     }
-}
-
-async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 // ---------------------------------------------------------------------------
