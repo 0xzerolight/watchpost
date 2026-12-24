@@ -93,11 +93,11 @@
     #
     # The port is upserted rather than written, so a re-run never truncates vars the
     # user added by hand (a WATCHPOST_TZ, a token).
-    $lines = if (Test-Path $envFile) {
-        @(Get-Content $envFile | Where-Object { $_ -notmatch '^WATCHPOST_HOST_PORT=' })
-    } else {
-        @()
-    }
+    # The @() wraps the whole `if`: an array leaving an `if` block is unrolled, so a
+    # .env with one other line came back as a string and the port was glued onto it.
+    $lines = @(if (Test-Path $envFile) {
+        Get-Content $envFile | Where-Object { $_ -notmatch '^WATCHPOST_HOST_PORT=' }
+    })
     Set-Content -Path $envFile -Value ($lines + "WATCHPOST_HOST_PORT=$Port")
 
     # --- Pull and start ---
