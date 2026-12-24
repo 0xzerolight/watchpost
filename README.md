@@ -164,6 +164,7 @@ Two more are read by compose rather than by the binary: `WATCHPOST_HOST_PORT` (t
 - Manual **Sync now** with a live status banner, plus per-repo error and backoff state on the Settings page
 - Dark mode following your OS, reduced-motion support, and WCAG AA contrast throughout
 - `watchpost --doctor` prints a secret-safe diagnostic snapshot - config, schema version, row counts, rate-limit budget and per-repo sync state
+- `watchpost --backup <path>` copies the live database to a new file ([how, and how to restore](SECURITY.md#backups))
 - Pre-migration database backups taken through SQLite's own backup API, so they are consistent even mid-write
 
 </details>

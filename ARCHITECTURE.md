@@ -81,6 +81,9 @@ The schema is deliberately opinionated about what a missing number means:
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
   newer build is refused rather than opened.
+- `watchpost --backup <path>` makes the same kind of copy on demand, at the schema version the
+  database has. It migrates neither file, so it is safe beside a server of another version. See
+  [SECURITY.md](SECURITY.md#backups) for restoring one.
 
 ## Reading the numbers
 

@@ -52,16 +52,30 @@ through SQLite's backup API, so it is consistent even if a write is in flight.
 
 For backups of your own, copying `data/watchpost.db` is not enough. WAL mode means committed data
 can still be sitting in the `watchpost.db-wal` sidecar, so a copy of the main file alone is stale at
-best and torn at worst. Either stop the container first, or let SQLite take the snapshot while it
-runs:
+best and torn at worst. Let watchpost take the copy, which works while it runs:
 
 ```sh
-sqlite3 data/watchpost.db ".backup data/snapshot.db"
+docker compose exec -u "$(id -u)" watchpost watchpost --backup data/snapshot.db
 ```
 
-To restore one, stop the container, delete `data/watchpost.db-wal` and `data/watchpost.db-shm`, copy
-the backup over `data/watchpost.db`, and start the container again. Sidecars left from the newer
-database can corrupt the restored one.
+`-u` makes the file yours rather than root's. The path is inside the container, where only `data/`
+is shared with the host. An existing file is never overwritten, and a failure exits non-zero. Move
+the copy to another disk: one that sits beside the database is lost with it.
+
+### Restoring
+
+Any of these files restores the same way, and replaces everything collected since it was taken:
+
+```sh
+docker compose down
+rm -f data/watchpost.db-wal data/watchpost.db-shm
+cp data/snapshot.db data/watchpost.db
+docker compose up -d
+```
+
+Do not skip the `rm`: sidecars left from the newer database can corrupt the restored one. A copy
+from an older version is upgraded at startup, after a backup of its own. One from a newer version is
+refused, so update watchpost first.
 
 A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
 watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a

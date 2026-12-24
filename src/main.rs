@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -7,7 +9,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use watchpost::collector::try_run_cycle;
 use watchpost::config::{Config, load_dotenv, resolve_token};
-use watchpost::db::{Db, queries};
+use watchpost::db::{Db, backup_to, queries};
 use watchpost::doctor::run_doctor;
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
@@ -39,11 +41,16 @@ async fn main() -> ExitCode {
         .with(tracing_logfmt::layer())
         .init();
 
-    // One flag, checked before anything is opened or bound: `--doctor` is a
+    // Two flags, checked before anything is opened or bound: `--doctor` is a
     // diagnostic run that must work on an install whose server path is the
-    // thing that is broken. A single flag does not earn a clap dependency.
-    if std::env::args().skip(1).any(|a| a == "--doctor") {
+    // thing that is broken, and `--backup` runs beside a server that is up.
+    // They do not earn a clap dependency.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--doctor") {
         return run_doctor(&config).await;
+    }
+    if let Some(flag) = args.iter().position(|a| a == "--backup") {
+        return run_backup(&config, args.get(flag + 1));
     }
 
     tracing::info!(config = %config.redacted_summary(), "starting watchpost");
@@ -128,6 +135,24 @@ async fn main() -> ExitCode {
         .expect("server error");
 
     ExitCode::SUCCESS
+}
+
+/// `--backup <path>`: write a consistent copy of the database to a new file.
+fn run_backup(config: &Config, target: Option<&OsString>) -> ExitCode {
+    let Some(target) = target.map(Path::new) else {
+        eprintln!("usage: watchpost --backup <path>");
+        return ExitCode::FAILURE;
+    };
+    match backup_to(&config.db_path, target) {
+        Ok(()) => {
+            println!("backup written to {}", target.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Resolves on SIGINT or SIGTERM (the latter is how a container is stopped),
