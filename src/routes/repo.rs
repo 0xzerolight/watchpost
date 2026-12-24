@@ -23,6 +23,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use url::Url;
 
+use crate::charts::{self, OptionalChart};
 use crate::csrf::CsrfToken;
 use crate::db::queries;
 use crate::errors::{AppError, DbError};
@@ -153,7 +154,9 @@ fn load(conn: &Connection, repo_id: i64, selected: i64) -> Result<Option<PageDat
         return Ok(None);
     };
     let window = all_window(conn, repo_id)?;
-    let payload = chart_payload(conn, repo_id, window, selected)?;
+    let hidden =
+        charts::resolve(queries::get_setting(conn, queries::HIDDEN_CHARTS_KEY)?.as_deref());
+    let payload = chart_payload(conn, repo_id, window, selected, &hidden)?;
     let downloads_gained = values(queries::dense_downloads_gained(conn, repo_id, window)?);
     Ok(Some(PageData {
         repo,
@@ -198,11 +201,15 @@ pub(crate) fn all_window(conn: &Connection, repo_id: i64) -> Result<u32, DbError
 /// relies on three times: a category axis needs one label per point, event
 /// markers are positioned by looking their date up in `labels`, and a zoom is a
 /// tail slice taken across all of them in lockstep.
+///
+/// A chart in `hidden` is not read at all, so its series is absent from the
+/// payload rather than present and unused.
 fn chart_payload(
     conn: &Connection,
     repo_id: i64,
     window: u32,
     selected: i64,
+    hidden: &[OptionalChart],
 ) -> Result<ChartPayload, DbError> {
     let stars = queries::dense_series(conn, repo_id, Metric::Stars, window)?;
     let labels = stars.iter().map(|(date, _)| date.clone()).collect();
@@ -210,6 +217,11 @@ fn chart_payload(
         Ok(values(queries::dense_series(
             conn, repo_id, metric, window,
         )?))
+    };
+    let optional = |chart: OptionalChart| {
+        (!hidden.contains(&chart))
+            .then(|| metric(chart.metric()))
+            .transpose()
     };
     Ok(ChartPayload {
         days: selected,
@@ -222,6 +234,10 @@ fn chart_payload(
             clones_uniques: metric(Metric::ClonesUniques)?,
             downloads_total: values(queries::dense_downloads_total(conn, repo_id, window)?),
             pulls_total: values(queries::dense_container_pulls(conn, repo_id, window)?),
+            forks: optional(OptionalChart::Forks)?,
+            watchers: optional(OptionalChart::Watchers)?,
+            issues: optional(OptionalChart::Issues)?,
+            prs: optional(OptionalChart::Prs)?,
         },
     })
 }

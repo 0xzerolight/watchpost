@@ -26,7 +26,7 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 ## Collection
 
 - The collector runs on whichever schedule resolves first: `WATCHPOST_CRON` (six-field cron, UTC),
-  then the interval saved from the settings page (`5m`–`14d`, swapped into the running scheduler
+  then the interval saved from the settings page (`5m`–`13d`, swapped into the running scheduler
   without a restart), then the default `0 5 * * * *` — hourly at five past. Plus once at startup,
   plus whenever you press **Sync now**.
 - Per tracked repo it calls `repos/{name}`, `/pulls`, `/traffic/views`, `/traffic/clones`,
@@ -63,9 +63,11 @@ The schema is deliberately opinionated about what a missing number means:
   under its old name, whose lower count replaces the old one.
 - Views and clones are that UTC day's own traffic. A referrer or path row is not: its count and its
   uniques are GitHub's rolling 14-day totals as read that day.
-- Cumulative columns (`repo_stats.stars`, `release_assets.download_count`,
-  `container_pulls.pull_count`) carry forward across gaps at render time. Rate columns (views,
-  clones) do not.
+- Level columns (`repo_stats.stars`, `forks`, `watchers`, `issues` and `prs`,
+  `release_assets.download_count`, `container_pulls.pull_count`) carry forward across gaps at render
+  time. Rate columns (views, clones) do not.
+- The charts switch in Settings (forks, watchers, open issues, open PRs) is a display choice. The
+  collector never reads it, so a chart switched back on shows its whole history.
 - A day's release-asset rows are that day's complete asset list: a `/releases` read either lists
   every asset or writes nothing, and a later read the same day removes the assets it no longer
   lists. The download total is the newest such day's sum, so an asset GitHub stops listing, renamed
@@ -81,6 +83,9 @@ The schema is deliberately opinionated about what a missing number means:
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
   newer build is refused rather than opened.
+- `watchpost --backup <path>` makes the same kind of copy on demand, at the schema version the
+  database has. It migrates neither file, so it is safe beside a server of another version. See
+  [SECURITY.md](SECURITY.md#backups) for restoring one.
 
 ## Reading the numbers
 
@@ -123,8 +128,8 @@ curve up without counting as growth, and a badge always equals its Growth column
 
 **Gaps mean "not observed".** If the app was down for a day, that day has no row, and rate metrics
 (views, clones) render as a gap rather than as zero — an honest hole beats an invented zero.
-Cumulative series (stars, download counts) carry the last known value forward across the gap,
-because a total does not stop existing when nobody is watching.
+Levels (stars, download counts, forks, open issues) carry the last known value forward across the
+gap, because a total does not stop existing when nobody is watching.
 
 **The two before-and-after comparisons treat gaps differently, on purpose.** The analytics table's
 views change compares a period with the equal span just before it, so it is shown only when every

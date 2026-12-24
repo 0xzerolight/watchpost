@@ -142,6 +142,32 @@ impl Harness {
             .unwrap();
     }
 
+    /// Forks, watchers, open issues and open PRs as read on `date`.
+    async fn seed_counters(&self, id: i64, date: String, counters: [i64; 4]) {
+        let [forks, watchers, issues, prs] = counters.map(Some);
+        let snapshot = StatSnapshot {
+            stars: None,
+            forks,
+            watchers,
+            issues,
+            prs,
+        };
+        self.state
+            .db
+            .call(move |c| queries::upsert_stats(c, id, &date, &snapshot))
+            .await
+            .unwrap();
+    }
+
+    /// The setting as the settings page stores it.
+    async fn hide_charts(&self, slugs: &'static str) {
+        self.state
+            .db
+            .call(move |c| queries::set_setting(c, queries::HIDDEN_CHARTS_KEY, slugs))
+            .await
+            .unwrap();
+    }
+
     async fn seed_views(&self, id: i64, date: String, count: i64, uniques: i64) {
         self.state
             .db
@@ -596,6 +622,99 @@ async fn empty_chart_cards_are_hidden() {
     let len = labels(&payload).len();
     assert_eq!(series(&payload, "pulls_total").len(), len);
     assert_eq!(series(&payload, "downloads_total").len(), len);
+}
+
+/// Forks, watchers, open issues and open PRs with their canvas ids and the
+/// slugs the setting stores, which are also their names in the payload.
+const OPTIONAL: [(&str, &str); 4] = [
+    ("forks", "chart_forks"),
+    ("watchers", "chart_watchers"),
+    ("issues", "chart_issues"),
+    ("prs", "chart_prs"),
+];
+
+/// Levels like stars: flat across a gap between two syncs, `null` before the
+/// first reading, and an observed zero is a zero.
+#[tokio::test]
+async fn the_optional_charts_carry_their_level_across_gaps() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_stars(ID_A, days_ago(6), 10).await;
+    h.seed_counters(ID_A, days_ago(4), [4, 2, 1, 0]).await;
+    h.seed_counters(ID_A, days_ago(1), [5, 2, 0, 3]).await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    let payload = island(&body, "chart-data");
+    let len = labels(&payload).len();
+    for ((name, canvas), [before, after]) in
+        OPTIONAL.into_iter().zip([[4, 5], [2, 2], [1, 0], [0, 3]])
+    {
+        let values = series(&payload, name);
+        assert_eq!(values.len(), len, "{name} is not dense");
+        assert_eq!(
+            tail(&values, 6),
+            [
+                None,
+                Some(before),
+                Some(before),
+                Some(before),
+                Some(after),
+                Some(after)
+            ],
+            "{name}"
+        );
+        assert!(
+            body.contains(&format!(r#"data-kpi-tile="{canvas}""#)),
+            "{canvas}: {body}"
+        );
+        assert!(
+            body.contains(&format!(r#"<canvas id="{canvas}""#)),
+            "{canvas}: {body}"
+        );
+    }
+}
+
+/// A chart switched off in Settings is gone from the page: no tile, no panel,
+/// and no series in the island. The other three stay.
+#[tokio::test]
+async fn a_chart_switched_off_is_absent_from_the_markup_and_the_payload() {
+    for (off, off_canvas) in OPTIONAL {
+        let h = harness();
+        h.seed_repo(ID_A, REPO_A).await;
+        h.seed_stars(ID_A, days_ago(3), 10).await;
+        h.seed_counters(ID_A, days_ago(2), [4, 3, 2, 1]).await;
+        h.hide_charts(off).await;
+
+        let body = body_string(h.get("/repos/1").await).await;
+        let payload = island(&body, "chart-data");
+        assert!(!body.contains(off_canvas), "{off}: {body}");
+        assert!(payload["series"].get(off).is_none(), "{off}: {payload}");
+        for (on, canvas) in OPTIONAL.into_iter().filter(|(name, _)| *name != off) {
+            assert!(body.contains(canvas), "{on} with {off} off: {body}");
+            assert!(payload["series"].get(on).is_some(), "{on}: {payload}");
+        }
+    }
+}
+
+/// All four off leaves the page as it was before they existed, with no empty
+/// second row.
+#[tokio::test]
+async fn every_optional_chart_can_be_off_at_once() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_stars(ID_A, days_ago(3), 10).await;
+    h.seed_counters(ID_A, days_ago(2), [4, 3, 2, 1]).await;
+    h.hide_charts("forks,watchers,issues,prs").await;
+
+    let body = body_string(h.get("/repos/1").await).await;
+    assert!(!body.contains("wp-kpis-more"), "{body}");
+    for (_, canvas) in OPTIONAL {
+        assert!(!body.contains(canvas), "{canvas}: {body}");
+    }
+    assert!(
+        body.contains(r#"data-kpi-tile="chart_stars" aria-pressed="true""#),
+        "{body}"
+    );
 }
 
 /// The KPI row is server truth: real figures in the markup for the requested

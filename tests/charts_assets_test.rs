@@ -134,6 +134,8 @@ async fn partly_observed_buckets_say_so_and_fade() {
 /// Slot 0 is the series' alone: `kindSlot` moves a kind that hashes to it onto
 /// slots 1 to 7, so no marker wears the series colour. Another marker slot in
 /// `CHART_SPECS`, or a kind hash that can return 0, brings the clash back.
+/// Open issues and open PRs wear the muted ink as their only series, because
+/// more of either is neither good nor bad.
 #[tokio::test]
 async fn every_series_wears_the_one_accent() {
     let js = asset("/assets/app.js").await;
@@ -153,6 +155,29 @@ async fn every_series_wears_the_one_accent() {
             "return slot === 0 ? (hash % 7) + 1 : slot;",
         ],
     );
+}
+
+/// The names `CHART_SPECS` shares with `ChartSeries` and its cards for the
+/// charts Settings can switch off: a rename on one side alone leaves an empty
+/// chart and no error.
+#[tokio::test]
+async fn the_optional_charts_have_their_specs() {
+    let js = asset("/assets/app.js").await;
+    for (canvas, source) in [
+        ("chart_forks", "forks"),
+        ("chart_watchers", "watchers"),
+        ("chart_issues", "issues"),
+        ("chart_prs", "prs"),
+    ] {
+        assert_has(
+            &js,
+            "app.js",
+            &[
+                &format!(r#"canvasId: "{canvas}""#),
+                &format!(r#"source: "{source}""#),
+            ],
+        );
+    }
 }
 
 /// Links to other pages carry the chosen period: the repo header's crumb,

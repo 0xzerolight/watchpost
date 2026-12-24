@@ -5,9 +5,11 @@
 # fetches compose.prod.yml (which names the container image) from the same ref.
 # A repo compromise or a MITM proxy means arbitrary code runs as you. To reduce
 # that trust, read this script first, or pin a release tag:
-#   $env:WATCHPOST_REF = 'v1.0.0'; irm https://raw.githubusercontent.com/0xzerolight/watchpost/v1.0.0/scripts/install.ps1 | iex
-# That pins the script and the compose file. It does not pin the image: the
-# compose file at every tag names the "latest" one.
+#   $env:WATCHPOST_REF = 'vX.Y.Z'; irm https://raw.githubusercontent.com/0xzerolight/watchpost/vX.Y.Z/scripts/install.ps1 | iex
+# That pins the script, the compose file and the image, which is saved as
+# WATCHPOST_VERSION in .env. The compose files up to v1.5.0 always run the
+# "latest" image. A commit SHA has no image of its own: set
+# $env:WATCHPOST_VERSION = 'X.Y.Z' next to it.
 #
 # No token prompt: watchpost asks for one in the browser, so a personal access
 # token never has to pass through a terminal or a file.
@@ -21,6 +23,10 @@
     $Repo   = '0xzerolight/watchpost'
     $Branch = if ($env:WATCHPOST_REF)       { $env:WATCHPOST_REF }       else { 'main' }
     $Dir    = if ($env:WATCHPOST_DIR)       { $env:WATCHPOST_DIR }       else { Join-Path $HOME 'watchpost' }
+    # The image tag to run: the one asked for, or the release WATCHPOST_REF names.
+    # Published image tags have no "v". Empty leaves .env as it is.
+    $Version = if ($env:WATCHPOST_VERSION) { $env:WATCHPOST_VERSION }
+               elseif ($Branch -cmatch '^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$') { $Matches[1] }
     # The port on this machine. Deliberately not WATCHPOST_PORT: that is the port
     # the binary binds inside the container, which the compose mapping fixes at
     # 8080. See compose.prod.yml. Unset, a re-run keeps the port the previous run
@@ -91,14 +97,36 @@
     # mounts the way a Linux host does, so writing them would be cargo cult — the
     # image's defaults are what the volume ends up owned by either way.
     #
-    # The port is upserted rather than written, so a re-run never truncates vars the
-    # user added by hand (a WATCHPOST_TZ, a token).
+    # Upserted rather than written, so a re-run never truncates vars the user added
+    # by hand (a WATCHPOST_TZ, a token).
+    $written = @("WATCHPOST_HOST_PORT=$Port")
+    $replace = '^WATCHPOST_HOST_PORT='
+    # The compose files up to v1.5.0 name the "latest" image outright. A pin saved
+    # next to one would do nothing now and move the image on a later run.
+    $canPin = Select-String -Path $composeFile -Pattern 'WATCHPOST_VERSION' -Quiet
+    if ($Version -and $canPin) {
+        $written += "WATCHPOST_VERSION=$Version"
+        $replace = '^WATCHPOST_(HOST_PORT|VERSION)='
+    }
     # The @() wraps the whole `if`: an array leaving an `if` block is unrolled, so a
     # .env with one other line came back as a string and the port was glued onto it.
     $lines = @(if (Test-Path $envFile) {
-        Get-Content $envFile | Where-Object { $_ -notmatch '^WATCHPOST_HOST_PORT=' }
+        Get-Content $envFile | Where-Object { $_ -notmatch $replace }
     })
-    Set-Content -Path $envFile -Value ($lines + "WATCHPOST_HOST_PORT=$Port")
+    Set-Content -Path $envFile -Value ($lines + $written)
+
+    if ($canPin) {
+        # Read back rather than taken from $Version: a pin from an earlier run
+        # holds until it is removed, so say that it is there.
+        $pinned = Get-Content $envFile |
+            ForEach-Object { if ($_ -match '^WATCHPOST_VERSION=["'']?([0-9A-Za-z_.-]+)') { $Matches[1] } } |
+            Select-Object -Last 1
+        if ($pinned -and $pinned -ne 'latest') {
+            Write-Info "The image is pinned to $pinned. To follow the latest one, remove WATCHPOST_VERSION from $envFile"
+        }
+    } elseif ($Version) {
+        Write-Warn "The compose file at $Branch cannot pin the image: this runs the latest one, not $Version."
+    }
 
     # --- Pull and start ---
     Push-Location $Dir
@@ -111,7 +139,7 @@
             Write-Host '  Most likely it is not publicly accessible, or ghcr.io is unreachable.'
             Write-Host '  - Check your network and that https://ghcr.io responds.'
             Write-Host '  - Maintainers: confirm the GHCR package visibility is set to Public.'
-            Write-Host '  - WATCHPOST_REF does not help here: it pins the compose file, not the image.'
+            Write-Host "  - If WATCHPOST_VERSION is set in $envFile, it must be a published release, without the `"v`"."
             return
         }
 

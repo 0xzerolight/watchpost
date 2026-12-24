@@ -1170,6 +1170,110 @@ async fn a_token_saved_mid_cycle_is_not_charged_with_the_old_ones_failures() {
     }
 }
 
+/// Hold the database connection until the returned sender is used or dropped, so
+/// that everything else waits its turn behind it. `last` runs just before the
+/// connection is given up.
+async fn hold_the_database(
+    state: &Arc<AppState>,
+    last: impl FnOnce(&rusqlite::Connection, &AppState) + Send + 'static,
+) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let app = Arc::clone(state);
+    tokio::spawn(async move {
+        let db = Arc::clone(&app);
+        db.db
+            .call(move |c| {
+                held.send(()).unwrap();
+                let _ = released.recv();
+                last(c, &app);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    holding.await.unwrap();
+    release
+}
+
+/// The narrowest window: the failure is known and only its write is waiting,
+/// behind the very database call that saves the new token.
+///
+/// The pause lets the cycle reach that write. It cannot make this test fail: a
+/// cycle that is slower still finds the new token.
+#[tokio::test]
+async fn a_token_saved_while_the_failure_waits_to_be_written_is_not_charged() {
+    for status in [404, 401] {
+        let old = MockServer::start().await;
+        mount_discovery(&old, vec![repo_json(ID_A, REPO_A)]).await;
+        let (reached, mut in_flight) = tokio::sync::mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO_A}")))
+            .respond_with(move |_: &wiremock::Request| {
+                let _ = reached.send(());
+                let _ = held.lock().unwrap().recv();
+                ResponseTemplate::new(status)
+            })
+            .mount(&old)
+            .await;
+        let state = state_for(&old);
+        seed_tracked(&state, ID_A, REPO_A).await;
+
+        let cycle = tokio::spawn(run_cycle(Arc::clone(&state)));
+        in_flight.recv().await.unwrap();
+        let base: Url = old.uri().parse().unwrap();
+        let release = hold_the_database(&state, move |c, app| {
+            queries::clear_backoff(c).unwrap();
+            let gh = GhClient::new("new", base).unwrap();
+            app.install_token(gh, "new", TokenSource::Database);
+        })
+        .await;
+        drop(go_on);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(release);
+        let report = cycle.await.unwrap();
+
+        assert_eq!(report.aborted, Some(CycleAbort::TokenReplaced), "{status}");
+        assert_eq!(report.repos_failed, 0, "{status}");
+        assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None), "{status}");
+    }
+}
+
+/// The other half of the same guarantee: once the token is stored and the
+/// backoffs are cleared, the client is already the new one. A gap between the
+/// two is where a cycle on the old token could put a backoff back.
+#[tokio::test]
+async fn a_saved_token_is_in_use_the_moment_it_is_stored() {
+    let server = MockServer::start().await;
+    let core = json!({"limit": 5000, "remaining": 4999, "reset": 0});
+    mount_json(
+        &server,
+        "/rate_limit".into(),
+        json!({"resources": {"core": core}}),
+    )
+    .await;
+    let state = state_for(&server);
+    let gh = GhClient::new("old", server.uri().parse().unwrap()).unwrap();
+    state.install_token(gh, "old", TokenSource::Database);
+    let old = state.gh().unwrap();
+
+    // The save gets as far as waiting for the database, and is then polled only
+    // until its write has landed: what it does afterwards has not happened yet.
+    let release = hold_the_database(&state, |_, _| {}).await;
+    let mut save = Box::pin(apply_token(&state, "new"));
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut save).await.is_err());
+    drop(release);
+    let stored = |c: &mut rusqlite::Connection| queries::get_setting(c, queries::GITHUB_TOKEN_KEY);
+    while state.db.call(stored).await.unwrap().is_none() {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1), &mut save).await;
+    }
+
+    assert!(!Arc::ptr_eq(&old, &state.gh().unwrap()));
+}
+
 /// By the backfill the syncs are done, so the old token's end takes nothing away
 /// from the cycle.
 #[tokio::test]
@@ -1407,7 +1511,9 @@ async fn backfill_continues_past_failing_repo() {
     seed_tracked(&state, ID_A, REPO_A).await;
     seed_tracked(&state, ID_B, REPO_B).await;
 
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A, ID_B])
+        .await
+        .unwrap();
 
     assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
     assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
@@ -1453,7 +1559,9 @@ async fn backfill_partial_pages_not_marked_synced() {
     seed_tracked(&state, ID_A, REPO_A).await;
 
     // Budget of one page — page 2 is out of reach this cycle.
-    backfill_stars_with_budget(&state, 1, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 1, &[ID_A])
+        .await
+        .unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1498,7 +1606,9 @@ async fn backfill_422_cap_marks_synced() {
     let state = state_for(&server);
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A])
+        .await
+        .unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1508,7 +1618,9 @@ async fn backfill_422_cap_marks_synced() {
     assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, Some(1));
 
     // Second pass must not re-attempt it at all: each page was asked for once.
-    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[ID_A])
+        .await
+        .unwrap();
     server.verify().await;
 }
 
@@ -1555,6 +1667,48 @@ async fn a_repo_whose_backoff_ends_mid_cycle_is_not_backfilled_unchecked() {
     assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
     assert_eq!(stars_on(&state, ID_A, "2020-01-01").await, None);
     assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
+}
+
+/// A repo ticked in Settings while a cycle runs is not on that cycle's list, so
+/// nothing in it has checked whose name it carries. The next cycle does both.
+#[tokio::test]
+async fn a_repo_tracked_mid_cycle_waits_for_its_first_sync_before_the_backfill() {
+    let server = MockServer::start().await;
+    mount_discovery(
+        &server,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    for (id, name) in [(ID_A, REPO_A), (ID_B, REPO_B)] {
+        mount_full_repo(&server, id, name).await;
+        mount_stargazers(&server, name, &["2026-01-01T10:00:00Z"]).await;
+    }
+    let state = state_for(&server);
+    seed_tracked(&state, ID_B, REPO_B).await;
+    // The trigger stands in for the user: A is ticked the moment B's sync is
+    // recorded, after the cycle read its list and before the backfill.
+    let tick = format!(
+        "CREATE TRIGGER tick_a AFTER UPDATE OF last_synced_at ON repos WHEN NEW.id = {ID_B}
+         BEGIN UPDATE repos SET tracked = 1 WHERE id = {ID_A}; END"
+    );
+    state
+        .db
+        .call(move |c| c.execute_batch(&tick).map_err(Into::into))
+        .await
+        .unwrap();
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!((report.repos_ok, report.repos_tracked), (1, 1));
+    assert!(repo_field::<bool>(&state, ID_A, "tracked").await);
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+    assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, None);
+    assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!(report.repos_ok, 2);
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 1);
 }
 
 /// The syncs are done by the time the backfill runs, so its failures are easy
@@ -1670,7 +1824,11 @@ async fn the_star_backfill_without_a_token_is_a_no_op() {
     let state = state_without_a_token();
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    assert!(backfill_stars_with_budget(&state, 10, &[]).await.is_ok());
+    assert!(
+        backfill_stars_with_budget(&state, 10, &[ID_A])
+            .await
+            .is_ok()
+    );
 }
 
 // ---- GHCR container pulls ---------------------------------------------------

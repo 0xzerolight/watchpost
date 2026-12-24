@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/
 irm https://raw.githubusercontent.com/0xzerolight/watchpost/main/scripts/install.ps1 | iex
 ```
 
-This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag in the URL and in `WATCHPOST_REF` if you would rather not track `main`. That pins the script and the compose file; the image is always `latest`.
+This pulls the image, starts the container on <http://127.0.0.1:8080>, and opens the setup page. Both scripts run code fetched from this repository - read the note at the top of either one, and pin a release tag in the URL and in `WATCHPOST_REF` if you would rather not track `main`. That pins the script, the compose file and the image (releases up to v1.5.0 always run the `latest` image).
 
 ### 3. Paste a GitHub token
 
@@ -111,6 +111,8 @@ docker compose pull
 docker compose up -d
 ```
 
+An install pinned to a release stays on it: change or remove `WATCHPOST_VERSION` in `.env` first.
+
 The database is backed up before any schema migration the new image performs, and the newest three backups are kept.
 
 </details>
@@ -134,15 +136,15 @@ All settings are environment variables, read from `.env` by compose; run `docker
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `WATCHPOST_GITHUB_TOKEN` | *(unset)* | Token used for every API call. Optional: with none set, watchpost serves a setup page that saves one to the database instead. When it *is* set it wins over a saved token, and the settings page offers no way to change it |
-| `WATCHPOST_CRON` | `0 5 * * * *` | Collection schedule, six fields (seconds first), UTC. An unparseable value falls back to the default. Leave it unset to set the interval on the settings page instead (`10m`, `6h`, `1h 30m`; between 5m and 14d), which applies without a restart; setting it here wins over that and removes the field |
+| `WATCHPOST_CRON` | `0 5 * * * *` | Collection schedule, six fields (seconds first), UTC. An unparseable value falls back to the default. Leave it unset to set the interval on the settings page instead (`10m`, `6h`, `1h 30m`; between 5m and 13d), which applies without a restart; setting it here wins over that and removes the field |
 | `WATCHPOST_DB_PATH` | `./data/watchpost.db` | SQLite file. `/app/data/watchpost.db` in the image |
 | `WATCHPOST_HOST` | `127.0.0.1` | Bind address. The image sets `0.0.0.0` |
 | `WATCHPOST_PORT` | `8080` | Bind port |
 | `WATCHPOST_LOG` | `info` | `tracing` filter, e.g. `watchpost=debug` |
-| `WATCHPOST_GITHUB_API_BASE` | `https://api.github.com` | Override for GitHub Enterprise. Must be `http`/`https`; a missing trailing slash is added |
+| `WATCHPOST_GITHUB_API_BASE` | `https://api.github.com` | Override for GitHub Enterprise, where container pull counts are off. Must be `http`/`https`; a missing trailing slash is added |
 | `WATCHPOST_TZ` | `UTC` | IANA zone name (e.g. `Europe/Madrid`) the UI displays times in. An unknown name is a startup error, not a silent fall back to UTC |
 
-Two more are read by compose rather than by the binary: `WATCHPOST_HOST_PORT` (the published host port) and `PUID`/`PGID` (the host uid/gid the container drops to, default 1000).
+Three more are read by compose rather than by the binary: `WATCHPOST_VERSION` (the image tag without the `v`, default `latest`; written by the installer when `WATCHPOST_REF` is a release), `WATCHPOST_HOST_PORT` (the published host port) and `PUID`/`PGID` (the host uid/gid the container drops to, default 1000).
 
 </details>
 
@@ -164,6 +166,7 @@ Two more are read by compose rather than by the binary: `WATCHPOST_HOST_PORT` (t
 - Manual **Sync now** with a live status banner, plus per-repo error and backoff state on the Settings page
 - Dark mode following your OS, reduced-motion support, and WCAG AA contrast throughout
 - `watchpost --doctor` prints a secret-safe diagnostic snapshot - config, schema version, row counts, rate-limit budget and per-repo sync state
+- `watchpost --backup <path>` copies the live database to a new file ([how, and how to restore](SECURITY.md#backups))
 - Pre-migration database backups taken through SQLite's own backup API, so they are consistent even mid-write
 
 </details>
