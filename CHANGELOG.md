@@ -7,6 +7,65 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **GitHub releases mark themselves on the charts and in the events list.** Releases are the most
+  common cause of a movement, and each one had to be typed in as an event although `/releases` was
+  already read every cycle. Each sync now stores the published releases in a new `releases` table
+  (schema v7), and the repo page merges them with the user's events when it renders, on the UTC day
+  they were published, with their tag, name and link. They are not copied into `events`: a copy
+  could be edited until it no longer matched GitHub, and would outlive a release deleted there.
+  Drafts are never stored, and pre-releases get a kind of their own, `pre-release`, so nightly
+  builds can be muted without hiding releases. A release already logged by hand is not shown twice:
+  a release event that links to it counts on any day, and one that names its tag counts within a day
+  either side, because the add form offers the reader's own day and GitHub's is UTC.
+
+- **Forks, watchers, open issues and open PRs are charts on the repo page, and each can be switched
+  off.** All four were sampled on every sync and exported, but no chart plotted them. They sit in a
+  compact row under the main tiles, because nine equal tiles would bury the figures people come for.
+  Settings has a checkbox per chart; a chart that is off leaves no tile, no panel and no series in
+  the page. The switch is a display choice and the collector never reads it: a day that was not
+  sampled cannot be fetched later, so a chart switched back on still has its whole history. The
+  choice is stored as the list of hidden charts in the existing settings table, so there is no
+  migration and a chart added later starts out shown. Open issues and open PRs are drawn in a
+  neutral colour, because more of either is neither good nor bad.
+
+- **`watchpost --backup <path>` copies the live database.** The history cannot be fetched from
+  GitHub again, and copying the file by hand is unsafe while the WAL holds committed rows. The
+  documented alternative needed the `sqlite3` tool, which the image does not contain. The command
+  uses SQLite's backup API, so the copy is consistent while the app is writing. It never overwrites
+  a file, creates the copy with mode 0600 because it can hold a saved token, deletes a copy that
+  failed and exits non-zero. It migrates neither file, so it is safe beside a server of another
+  version. `SECURITY.md` gains a restore guide.
+
+- **A pinned install now pins the image.** `WATCHPOST_REF` chose the compose file, but that file
+  always named the `latest` image, so an install pinned to a release still ran the newest build. The
+  compose file now reads `WATCHPOST_VERSION` (default `latest`), and both installers save it in
+  `.env` when `WATCHPOST_REF` is a release tag. It can also be given to the installer directly,
+  which is the way to pin the image next to a commit SHA. A pin holds until it is changed or
+  removed; the installers and `update.sh` say when one is in force. The saved value is the one that
+  runs: compose would let a `WATCHPOST_VERSION` in the shell override it for one run, and the next
+  plain `docker compose up -d` could then start an older image that refuses the upgraded database.
+  So the installers clear the variable once they have read it, and `update.sh` stops without
+  updating when it names another version than `.env`. The compose files up to v1.5.0 cannot be
+  pinned this way. The installer warns instead of saving a new pin next to one, and says when an
+  earlier pin has no effect; `update.sh` warns too, and an install that old needs the installer
+  re-run once before it can be pinned.
+
+- **The Downloads chart says when removed releases lowered its total.** The total is GitHub's own
+  and drops when a release is removed, while growth counts only downloads gained, so a repo could
+  read 2,754 downloads with "+3,364 in 1 year" beside a line with a cliff in it. Both figures were
+  right and nothing said so. A muted line under the chart now gives the number of downloads that
+  left with the removed files, in each period in which the total fell and in no other. It is worked
+  out day by day, as the total before plus the day's gains less the total after, so, unless a file
+  was renamed in the period, the opening level, the growth and the note add up to the figure on the
+  tile.
+
+- **CI checks the shell scripts and the JavaScript.** Nothing executed `assets/app.js` in a test, so
+  summing uniques or plotting a gap as zero would have passed. A new `lint` job runs shellcheck,
+  `node --check` and Node's built-in test runner over the pure functions behind the charts. It needs
+  no npm package, and `make ci` still needs no Node.
+
 ### Changed
 
 - **Minimum supported Rust version is 1.89.** The SQLite fix under Security ships only in rusqlite
@@ -52,6 +111,75 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   versions only, so a pre-release no longer reaches everyone who pulls. A backport tag still moves
   it.
 
+- **N days of growth now hold N days of movement.** Growth was measured from the level at the end of
+  the window's first day, so that day's own movement was dropped: 100 stars gained six days ago
+  showed as ±0 in 7 days while Recent changes listed them. It is now measured from the last value
+  before the window, on the repo page tiles, the Analytics badges and Growth column, and the caption
+  on each repository card. With no reading before the window, the first one inside it is still the
+  base, because "not observed" is not zero and a newly tracked repo's whole star count is not
+  growth. Most figures move slightly.
+
+- **The database schema is now v7, and the upgrade is one-way.** v6 adds `release_readings`, one row
+  for each day a repo's releases were read, filled in from the days that already hold assets, and
+  drops three indexes that no query used. v7 adds `releases` for the release markers. Both steps run
+  in one transaction. The database is backed up before the upgrade as usual, and an older version
+  refuses to open it afterwards.
+
+- **The longest sync interval is 13 days, not 14.** GitHub keeps 14 days of traffic, so an interval
+  of the same length left no slack: a sync that ran slightly late lost a day of views and clones. A
+  stored interval above the new limit is treated like any other invalid one, with a warning in the
+  log and the hourly default.
+
+- **The events list opens on the newest ten events and the newest ten releases.** One shared limit
+  let a run of patch releases push the user's own posts, the rows they come to edit, behind the
+  toggle. The toggle now says how many more rows it shows and, when the list holds both, how many
+  events and releases stay when it closes.
+
+- **An event's impact line says when it overlaps a release.** In a repo that releases often nearly
+  every event shares its week with one, and calling that "another event" would have hidden the few
+  that overlap another post.
+
+- **Today's bar on the Views and Clones charts is drawn lighter and marked "still counting".**
+  GitHub is still adding to the current UTC day, but its bar looked like a finished one, so the
+  chart seemed to end in a drop. It now uses the same fade as a partly observed week, and its
+  tooltip heading says why. The week or month that holds today is treated the same way, on its last
+  day too, and the text screen readers get for the chart says that the last count is still counting.
+  A day with nothing observed yet stays a gap, and running totals such as stars and downloads are
+  untouched.
+
+- **Changes in open issues and open pull requests are no longer green or red.** More open issues is
+  not good news and fewer is not bad news, but the shared badge coloured them like star growth. The
+  Analytics totals, the Recent changes feed and the repository tiles now show them in the page's
+  text colour through one neutral variant of the badge, and the sign carries the direction.
+
+- **The portfolio chart on Analytics is labelled "Stars".** Four totals sit above it and nothing on
+  screen said which one it plots.
+
+- **"Switch repository" and "+ Add event" are 36px tall on touch screens.** Both are disclosures
+  drawn as buttons, so the rule that enlarged the other toolbar controls did not reach them. With a
+  mouse they are unchanged.
+
+- **The `audit` job runs `cargo audit` directly.** The action behind it, `rustsec/audit-check`, is
+  archived and declared end-of-life by its authors. The job keeps its name and still fails on
+  vulnerabilities only, and it no longer needs write access to checks.
+
+- **The documentation says container pull counts are off on GitHub Enterprise.** They are read from
+  the public package page on github.com, which an Enterprise install never contacts, but the
+  `WATCHPOST_GITHUB_API_BASE` row did not mention it.
+
+- **The vendored browser libraries are up to date: Pico CSS 2.1.1, htmx 2.0.11 and Chart.js 4.6.3.**
+  They had fallen behind upstream (2.0.6, 2.0.4 and 4.4.7), and nothing tracks them automatically.
+  Chart.js stops one release short of the newest: 4.6.4 was published only hours before this update,
+  too recently for a problem in it to have been noticed. Each library stays inside its major
+  version, and pages and charts look the same. One behaviour changes with Chart.js: a chart's
+  tooltip now closes when the pointer moves off the plot onto an axis or the legend, where it used
+  to stay open on the last column. A tooltip opened from an event marker is unaffected.
+
+- **CI checks the vendored files against their manifest.** `assets/vendor/MANIFEST.txt` recorded a
+  sha256 for each file, but nothing compared them, so an edited or swapped library would have gone
+  unnoticed. The `lint` job now fails when a hash does not match, a listed file is missing, or a
+  file is not listed. `CONTRIBUTING.md` gives the full upgrade steps.
+
 ### Fixed
 
 - **An expired token or a network outage no longer keeps repositories from syncing for hours.** Only
@@ -88,8 +216,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The star backfill no longer writes another repository's history.** When a repository's old name
   has gone to a new one, its sync refuses to write, but the one-time star backfill later in the same
-  cycle used the name without that check and marked the result final. It now passes over a
-  repository that is in backoff, which that refusal sets, or that the cycle skipped for one.
+  cycle used the name without that check and marked the result final. The backfill now runs only for
+  repositories the same cycle has synced. That also covers a repository ticked in Settings while a
+  cycle was running, which used to go straight to the backfill: it now waits for the next cycle,
+  which syncs it first.
 
 - **A long secondary rate limit is not retried early.** A `retry-after` above two minutes was cut to
   two minutes and followed by a request GitHub had asked not to receive. The cycle now stops at once
@@ -252,9 +382,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keeps the old row's class on the new one until after the filter has run.
 
 - **Hiding every kind says so.** With all kinds muted the events table was a bare header, which
-  reads as a repo with no events. It now says "All kinds are hidden. Press All to show them."
-  Pressing All with nothing muted does nothing, where it used to expand the older events, and a repo
-  without kinds has no filter row.
+  reads as a repo with no events. It now says "The kind filter hides every event here. Press All to
+  show them." Pressing All with nothing muted does nothing, where it used to expand the older
+  events, and a repo without kinds has no filter row.
 
 - **The event edit row labels its fields.** Title, Link and Notes were three unnamed boxes under one
   "Event" heading, and on a phone, where the headings are gone, none of the five fields had a
@@ -323,8 +453,53 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The documented installer commands pass their variables.** `WATCHPOST_HOST_PORT=9000 curl … |
   bash` sets the variable for `curl` only, so the installer used 8080 and fetched the compose file
-  from `main`. The variable now sits before `bash`. The README and both scripts also say that
-  `WATCHPOST_REF` pins the compose file and not the image, which is `latest` at every tag.
+  from `main`. The variable now sits before `bash`.
+
+- **An empty release list is now recorded as read.** A successful read that listed no files left
+  nothing behind, so it looked like a day nobody read. After a repo's last release was deleted its
+  downloads stayed in the total for good, and a repo's first release had no earlier reading to be
+  newer than, so its first day of downloads could be lost. The total now falls to zero in the first
+  case, and the first day counts in the second. A repo that has never published a file still shows
+  no download figure at all, and empty reads made before this version cannot be recovered.
+
+- **A release file renamed onto another file's old name no longer counts as new downloads.** A
+  file's previous reading was looked up by name alone, so deleting `latest.apk` at 100 downloads and
+  renaming `app-2.apk`, at 300, to `latest.apk` added 200 downloads nobody made to the badge and the
+  feed. The earlier reading now counts only when its upload time matches or is unknown. A file
+  renamed away and later back can still be over-counted, because files uploaded in the same second
+  share an upload time and cannot be told apart across names.
+
+- **A token saved while a sync is recording a failure no longer inherits it.** The collector checked
+  whether the token had been replaced and then wrote the failure in a separate database call, and
+  saving a token cleared the backoffs before it installed the new client. A save that landed in
+  either gap left a repo waiting for up to a day on the old token's account. The check and the write
+  now share one database call, and so do clearing the backoffs and installing the client.
+
+- **Saving, adding or deleting an event asks before it discards other typing.** Each of these
+  replaces the whole events section, so text typed into another open row or the add form was lost
+  without a word. The page now asks first when another event form holds changes, and cancelling
+  leaves everything as it was. Delete puts this in its existing question. A form the server refused
+  counts as unsaved, because its text exists nowhere else. An editor that was only opened asks
+  nothing.
+
+- **Pressing Edit while a table sort is loading puts the cursor in the date field.** The page
+  remembered one pressed control for all requests, so the sort's answer used up Edit's and moved
+  focus to the events section. The control is now kept with its request, and an older answer leaves
+  focus to the newer one.
+
+- **Closing the events list under a kind filter no longer leaves a bare table header.** With every
+  row of the closed list muted, closing it left column headings and nothing else. The check for an
+  empty table looked only at the filter. It now also runs when the list opens or closes, and the row
+  it shows says the filter hides every event there.
+
+- **Hovering the marker lane describes the dot under the pointer.** Every column within eight pixels
+  used to respond and the tooltip took the newest, which was the wrong one wherever dots sit close
+  together.
+
+- **A marker on the newest day is no longer cut in half.** On line charts, and on dense bar charts
+  on a phone, the last column could sit a pixel or two from the edge of the chart, so an event or
+  release dated today showed as a sliver. The axis now keeps room for a whole marker where there was
+  none.
 
 ### Security
 
@@ -374,6 +549,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when parsed into a `Value`; RUSTSEC-2026-0649, a `RawValue` read from a `Map` without validation;
   and RUSTSEC-2026-0659, undefined behaviour on a map with `bool` keys. watchpost's own code calls
   none of these: it never asks for a URL's origin, and it reads GitHub's answers into its own types.
+
+- **`SECURITY.md` states the DNS rebinding risk.** watchpost has no login and answers any `Host`, so
+  a malicious page open in your browser can point its own domain at watchpost, read its data and
+  submit its forms, even when the port is only on the loopback. The document now says so and names
+  the mitigation: a reverse proxy that checks `Host` and is the only way in, or else staying on the
+  loopback, which limits the exposure to browsers on that machine or at the far end of an SSH tunnel
+  to it.
 
 ## [1.5.0] - 2026-11-02
 
