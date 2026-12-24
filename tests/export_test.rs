@@ -474,7 +474,7 @@ async fn the_json_carries_the_whole_record() {
 
     assert_eq!(doc["repo"]["name"], REPO);
     assert_eq!(doc["repo"]["id"], ID);
-    assert_eq!(doc["schema_version"], 6);
+    assert_eq!(doc["schema_version"], 7);
     assert!(doc["exported_at"].as_str().unwrap().ends_with('Z'));
 
     assert_eq!(doc["stats"].as_array().unwrap().len(), 1);

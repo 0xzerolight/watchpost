@@ -25,10 +25,10 @@ use tracing::{debug, info, warn};
 
 use crate::db::queries;
 use crate::errors::{AppError, DbError, GhError};
-use crate::gh_client::{GhClient, GhStar};
+use crate::gh_client::{GhClient, GhRelease, GhStar};
 use crate::ratelimit::repo_backoff;
 use crate::state::{AppState, CycleAbort, SyncStatus, lock_recover};
-use crate::types::{AssetSnapshot, PopularDay, RepoRow, StatSnapshot, TrafficKind};
+use crate::types::{AssetSnapshot, PopularDay, Release, RepoRow, StatSnapshot, TrafficKind};
 
 /// Trailing window recomputed for referrer/path deltas each cycle.
 const DELTA_WINDOW_DAYS: u32 = 21;
@@ -497,6 +497,9 @@ async fn sync_one_repo(
             })
             .collect()
     });
+    let published: Option<Vec<Release>> = releases
+        .as_ref()
+        .map(|rows| rows.iter().filter_map(GhRelease::published).collect());
     let assets: Option<Vec<AssetSnapshot>> = releases.map(|rows| {
         rows.into_iter()
             .flat_map(|rel| {
@@ -541,6 +544,9 @@ async fn sync_one_repo(
             if let Some(rows) = &assets {
                 queries::prune_release_assets(&tx, repo_id, &date, rows)?;
                 queries::upsert_release_assets(&tx, repo_id, &date, rows)?;
+            }
+            if let Some(rows) = &published {
+                queries::replace_releases(&tx, repo_id, rows)?;
             }
             if let Some(count) = ghcr_pulls {
                 queries::upsert_container_pulls(&tx, repo_id, &date, count)?;

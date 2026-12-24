@@ -33,6 +33,7 @@ use crate::routes::html::repo::{
 };
 use crate::routes::html::{ALL_MIN_DAYS, NavItem, base, get_hx_target, parse_days};
 use crate::state::AppState;
+use crate::timeline;
 use crate::types::{Event, Metric, PopularItem, PopularKind, RepoOverview};
 
 #[derive(Debug, Default, Deserialize)]
@@ -157,6 +158,7 @@ fn load(conn: &Connection, repo_id: i64, selected: i64) -> Result<Option<PageDat
     let hidden =
         charts::resolve(queries::get_setting(conn, queries::HIDDEN_CHARTS_KEY)?.as_deref());
     let payload = chart_payload(conn, repo_id, window, selected, &hidden)?;
+    let events = queries::timeline(conn, repo_id)?;
     let downloads_gained = values(queries::dense_downloads_gained(conn, repo_id, window)?);
     Ok(Some(PageData {
         repo,
@@ -169,8 +171,8 @@ fn load(conn: &Connection, repo_id: i64, selected: i64) -> Result<Option<PageDat
         // period.
         referrers: queries::popular_items(conn, repo_id, PopularKind::Referrers)?,
         paths: queries::popular_items(conn, repo_id, PopularKind::Paths)?,
-        events: queries::events_for_repo(conn, repo_id, None)?,
-        kinds: queries::event_kinds(conn, repo_id)?,
+        kinds: timeline::kinds(&events),
+        events,
         // The switcher's list, from the dashboard's own query so the two
         // order repos the same way. Inside this closure, so a render is still
         // one trip to the database.

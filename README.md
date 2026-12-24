@@ -151,7 +151,7 @@ Three more are read by compose rather than by the binary: `WATCHPOST_VERSION` (t
 ## Features
 
 - **Outlives the 14-day window** - views, clones, referrers and popular paths sampled hourly and kept forever, long after GitHub has forgotten them
-- **Promo event timeline** - add a post, a talk or a release announcement and it renders as a marker on every chart for that repo, so spikes have causes
+- **Promo event timeline** - add a post or a talk and it renders as a marker on every chart for that repo, so spikes have causes. GitHub releases are marked by themselves
 - **Stars, forks, watchers, issues and open PRs** sampled daily, with star history backfilled from the stargazers API on the first sync
 - **Release asset download counts** per tag
 - **One SQLite file, one static binary** - no database server, no CDN, no JavaScript build step. Outbound traffic goes to GitHub and nowhere else
