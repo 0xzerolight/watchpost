@@ -208,8 +208,9 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 }
 
 /// Refresh the repo list from `/user/repos`. On success, upsert every repo
-/// (metadata only — the `tracked` flag is the user's, never ours) and hide the
-/// tracked repos GitHub no longer lists. On failure, change nothing: a 500
+/// (metadata only — the `tracked` flag is the user's, never ours) and hide
+/// every known repo GitHub no longer lists, tracked or not: the picker would
+/// otherwise go on offering a deleted one. On failure, change nothing: a 500
 /// must never be read as "all your repos vanished". The per-repo meta call in
 /// [`sync_one_repo`] keeps metadata fresh in the meantime. The error is
 /// returned as well as logged, because a rate limit or a rejected token met
@@ -218,7 +219,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 /// A `200 []` (PAT rotated without repo scope) or a truncated page list that
 /// drops every tracked repo would hide the whole tracked set at once. So an
 /// empty list, or a list in which *all* tracked repos are missing, is treated
-/// as untrustworthy and hides nothing. Narrower glitches are self-healing:
+/// as untrustworthy and hides nothing, untracked repos included. Narrower glitches are self-healing:
 /// [`queries::upsert_repo`] clears `hidden`, so a repo the next listing does
 /// include comes straight back.
 async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
@@ -244,18 +245,19 @@ async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
             for repo in &discovered {
                 queries::upsert_repo(&tx, repo)?;
             }
-            let tracked = queries::tracked_repos(&tx)?;
-            let missing: Vec<i64> = tracked
-                .iter()
-                .filter(|r| !seen.contains(&r.id))
-                .map(|r| r.id)
-                .collect();
-            if !missing.is_empty() && missing.len() == tracked.len() {
+            let known = queries::known_repos(&tx)?;
+            let mut tracked = known.iter().filter(|r| r.tracked).peekable();
+            if tracked.peek().is_some() && tracked.all(|r| !seen.contains(&r.id)) {
                 // Only the hiding is refused; the metadata the listing did
                 // bring is still the freshest we have.
                 tx.commit()?;
                 return Ok(None);
             }
+            let missing: Vec<i64> = known
+                .iter()
+                .filter(|r| !seen.contains(&r.id))
+                .map(|r| r.id)
+                .collect();
             queries::mark_hidden(&tx, &missing)?;
             tx.commit()?;
             Ok(Some(missing.len()))
@@ -265,7 +267,7 @@ async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
         Ok(Some(0)) => {}
         Ok(Some(n)) => info!(count = n, "repos no longer listed upstream; hidden"),
         Ok(None) => {
-            warn!("discovery lists none of the tracked repos; refusing to hide all of them");
+            warn!("discovery lists none of the tracked repos; refusing to hide any repo");
         }
         Err(e) => warn!(error = %e, "discovery write failed"),
     }

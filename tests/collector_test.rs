@@ -809,6 +809,41 @@ async fn rediscovered_repo_is_unhidden() {
     assert_eq!(stars_on(&state, ID_B, &today()).await, Some(10));
 }
 
+/// A deleted repo nobody tracks used to stay in the picker for good, because
+/// only the tracked ones were compared with the listing.
+#[tokio::test]
+async fn an_untracked_repo_leaves_the_picker_with_its_listing_and_returns_with_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([repo_json(ID_A, REPO_A)])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_discovery(
+        &server,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    let untracked = gh_repo(ID_B, REPO_B);
+    state
+        .db
+        .call(move |c| queries::upsert_repo(c, &untracked))
+        .await
+        .unwrap();
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A, ID_B]);
+
+    run_cycle(state.clone()).await;
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A]);
+
+    run_cycle(state.clone()).await;
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A, ID_B]);
+    assert_eq!(repo_field::<i64>(&state, ID_B, "tracked").await, 0);
+}
+
 #[tokio::test]
 async fn empty_discovery_never_hides() {
     let server = MockServer::start().await;
