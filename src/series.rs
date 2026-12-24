@@ -33,34 +33,97 @@ pub fn per_period(
     values: &[Option<i64>],
     figure: impl Fn(&[Option<i64>]) -> Option<i64>,
 ) -> [Option<i64>; PERIOD_COUNT] {
-    PERIODS.map(|(days, _)| {
-        let from = if days > 0 {
-            values.len().saturating_sub(days as usize)
-        } else {
-            0
-        };
-        figure(&values[from..])
-    })
+    PERIODS.map(|(days, _)| figure(&values[window_start(values.len(), days)..]))
 }
 
-/// How far a carried-forward level moved across the window: its last observed
-/// value minus its first.
+/// Where the last `days` slots of a `len`-day series begin. "All", the one
+/// negative entry of [`PERIODS`], begins at the first.
+fn window_start(len: usize, days: i64) -> usize {
+    match usize::try_from(days) {
+        Ok(days) => len.saturating_sub(days),
+        Err(_) => 0,
+    }
+}
+
+/// [`growth`] over each entry of [`PERIODS`], in that order.
 ///
-/// The first *observed* value, not the window's opening slot. A repo watchpost
-/// started watching halfway through the window has no reading at the open, and
-/// treating that gap as a zero would report the repo's entire star count as
-/// growth — the fiction [`crate::db::queries::recent_changes`] refuses when it
-/// drops a first observation. Anchoring on the first reading instead always
-/// reports a real difference between two real readings; it is simply measured
-/// over a shorter span than the column heading names, which is the honest
-/// answer when a shorter span is all there is.
+/// Not [`per_period`] with a figure: that hands over the window alone, and
+/// growth is measured from the level that stood just before it.
+pub fn growth_per_period(values: &[Option<i64>]) -> [Option<i64>; PERIOD_COUNT] {
+    PERIODS.map(|(days, _)| growth(values, window_start(values.len(), days)))
+}
+
+/// How far a carried-forward level moved over the days from slot `from` to the
+/// end of `values`: its last value minus the level that stood just before
+/// `from`, so seven days of growth hold seven days of movement.
+///
+/// Anchoring on the window's own first slot was the rejected alternative. That
+/// slot is the level at the *end* of its day, so the day's own movement was
+/// dropped: stars gained six days ago were missing from the 7-day growth while
+/// the feed listed them.
+///
+/// With no reading before the window, the first *observed* value inside it is
+/// the base. "Not observed" is not a level of zero: counting from zero would
+/// report the entire star count of a repo watchpost started watching halfway
+/// through as growth, the fiction [`crate::db::queries::recent_changes`]
+/// refuses when it drops a first observation. Either way the figure is a
+/// difference between two real readings; here it is simply measured over a
+/// shorter span than the column heading names, which is the honest answer when
+/// a shorter span is all there is.
 ///
 /// `None` when nothing in the window was observed at all — an empty cell, not a
 /// confident zero.
-pub fn growth(values: &[Option<i64>]) -> Option<i64> {
-    let first = values.iter().find_map(|value| *value)?;
-    let last = values.iter().rev().find_map(|value| *value)?;
-    Some(last - first)
+pub fn growth(values: &[Option<i64>], from: usize) -> Option<i64> {
+    let (before, window) = values.split_at(from);
+    let last = last_observed(window)?;
+    // The series is carried forward, so its last slot before the window is
+    // empty only when nothing had been read by then.
+    let base = before
+        .last()
+        .copied()
+        .flatten()
+        .or_else(|| window.iter().find_map(|value| *value))?;
+    Some(last - base)
+}
+
+/// How many downloads left the total with files GitHub no longer lists, over
+/// each entry of [`PERIODS`]; `None` where the total never fell. `levels` is
+/// [`crate::db::queries::dense_downloads_total`] and `gained`
+/// [`crate::db::queries::dense_downloads_gained`] over the same days.
+///
+/// The total drops when a release leaves and growth never subtracts, so a
+/// growth badge can exceed the whole movement of the line beside it. This is
+/// the difference: what a day's total should have come to, given the day before
+/// and the day's own gains, less what it did come to.
+///
+/// Worked out day by day rather than once across the window. An old asset's
+/// first reading raises the total without being a gain, and across a window
+/// that would cancel out part of a removal on another day. `None` on a period
+/// whose total only rose, even if something small left in it: the line and the
+/// badge then point the same way, and there is no fall to explain.
+pub fn downloads_removed(
+    levels: &[Option<i64>],
+    gained: &[Option<i64>],
+) -> [Option<i64>; PERIOD_COUNT] {
+    // (fell, removed) for the step into each slot but the first, which has
+    // nothing before it.
+    let steps: Vec<(bool, i64)> = levels
+        .windows(2)
+        .zip(gained.iter().skip(1))
+        .map(|(pair, gained)| match (pair[0], pair[1], gained) {
+            (Some(before), Some(after), Some(gained)) => {
+                (after < before, (before + gained - after).max(0))
+            }
+            _ => (false, 0),
+        })
+        .collect();
+    PERIODS.map(|(days, _)| {
+        let window = &steps[window_start(steps.len(), days)..];
+        window
+            .iter()
+            .any(|(fell, _)| *fell)
+            .then(|| window.iter().map(|(_, removed)| removed).sum())
+    })
 }
 
 /// A rate series summed over the window, `None` only when nothing in it was
@@ -130,24 +193,94 @@ mod tests {
     }
 
     #[test]
-    fn growth_anchors_on_the_first_reading_not_the_window_edge() {
+    fn growth_counts_the_movement_of_the_windows_first_day() {
+        // +100 on the first of the window's three days: the level before the
+        // window is known, so that day's movement is growth.
+        let values = [Some(100), Some(200), Some(200), Some(200)];
+        assert_eq!(growth(&values, 1), Some(100));
+        // The day before the window is not part of it.
+        assert_eq!(growth(&values, 2), Some(0));
+    }
+
+    #[test]
+    fn growth_with_no_reading_before_the_window_anchors_on_the_first_one_inside() {
         // One reading in the window: nothing is known to have moved, and the
         // repo's whole star count is not growth.
-        assert_eq!(growth(&[None, None, Some(400)]), Some(0));
-        assert_eq!(growth(&[None, Some(100), Some(140)]), Some(40));
-        assert_eq!(growth(&[Some(100), Some(100), Some(140)]), Some(40));
+        assert_eq!(growth(&[None, None, Some(400)], 1), Some(0));
+        assert_eq!(growth(&[None, None, Some(100), Some(140)], 1), Some(40));
+        // "All" has nothing before it by definition.
+        assert_eq!(growth(&[Some(100), Some(100), Some(140)], 0), Some(40));
     }
 
     #[test]
     fn growth_is_none_when_nothing_in_the_window_was_observed() {
         // An empty cell, not a confident zero.
-        assert_eq!(growth(&[None, None]), None);
-        assert_eq!(growth(&[]), None);
+        assert_eq!(growth(&[None, None], 1), None);
+        assert_eq!(growth(&[None, None], 0), None);
+        assert_eq!(growth(&[], 0), None);
     }
 
     #[test]
     fn growth_reports_a_fall() {
-        assert_eq!(growth(&[Some(140), Some(137)]), Some(-3));
+        assert_eq!(growth(&[Some(140), Some(137)], 1), Some(-3));
+        assert_eq!(growth(&[Some(140), Some(137)], 0), Some(-3));
+    }
+
+    #[test]
+    fn a_seven_day_growth_holds_seven_days_of_movement() {
+        // One star a day for forty days.
+        let values: Vec<Option<i64>> = (1..=40).map(Some).collect();
+        let figures = growth_per_period(&values);
+        assert_eq!(figures[0], Some(7));
+        assert_eq!(figures[1], Some(30));
+        // Ninety days is longer than the history: everything since the first
+        // reading, as at "All".
+        assert_eq!(figures[2], Some(39));
+        assert_eq!(figures[PERIOD_COUNT - 1], Some(39));
+    }
+
+    #[test]
+    fn downloads_removed_reconciles_the_line_with_the_badge() {
+        // Forty days. A release holding 1,600 leaves eight days ago while the
+        // rest gain 12: 1,612 before, 24 after.
+        let mut levels = vec![Some(1000); 40];
+        let mut gained = vec![Some(0); 40];
+        levels[20..31].fill(Some(1612));
+        gained[20] = Some(612);
+        levels[31..].fill(Some(24));
+        gained[31] = Some(12);
+        // Unread days carry the level and gain nothing known.
+        gained[35] = None;
+
+        let removed = downloads_removed(&levels, &gained);
+        // Nine days back is outside the last seven.
+        assert_eq!(removed[0], None);
+        assert_eq!(removed[1], Some(1600));
+        assert_eq!(removed[PERIOD_COUNT - 1], Some(1600));
+        // Opening level + growth - removed = closing level.
+        assert_eq!(1000 + sum_observed(&gained).unwrap() - 1600, 24);
+    }
+
+    #[test]
+    fn a_removal_on_the_first_day_of_the_window_is_inside_it() {
+        let mut levels = vec![Some(500); 30];
+        levels[23..].fill(Some(0));
+        let gained = vec![Some(0); 30];
+        assert_eq!(downloads_removed(&levels, &gained)[0], Some(500));
+    }
+
+    #[test]
+    fn a_total_that_never_fell_has_nothing_removed_from_it() {
+        // An old asset first read halfway raises the total without a gain.
+        let levels = [None, Some(10), Some(10), Some(410), Some(415)];
+        let gained = [None, Some(0), None, Some(0), Some(5)];
+        assert_eq!(downloads_removed(&levels, &gained), [None; PERIOD_COUNT]);
+        // Five left while twenty arrived: no fall to explain.
+        assert_eq!(
+            downloads_removed(&[Some(10), Some(25)], &[Some(0), Some(20)]),
+            [None; PERIOD_COUNT]
+        );
+        assert_eq!(downloads_removed(&[], &[]), [None; PERIOD_COUNT]);
     }
 
     #[test]

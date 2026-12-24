@@ -260,6 +260,22 @@ async fn sparkline_carries_forward() {
     );
 }
 
+/// "+50 stars · 30 days" has to hold thirty days of movement, the first of
+/// them included. The line still draws thirty points: the level before them is
+/// read for the caption alone.
+#[tokio::test]
+async fn the_sparkline_caption_counts_the_first_of_its_thirty_days() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A, true).await;
+    h.seed_stars(ID_A, days_ago(40), 100).await;
+    h.seed_stars(ID_A, days_ago(29), 150).await;
+
+    let body = body_string(h.get("/repos").await).await;
+
+    assert!(body.contains(">+50 stars · 30 days<"), "{body}");
+    assert_eq!(spark_payloads(&body)[0], vec![Some(150); 30]);
+}
+
 #[tokio::test]
 async fn untracked_or_hidden_absent() {
     let h = harness();

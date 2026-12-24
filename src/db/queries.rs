@@ -280,7 +280,13 @@ pub fn prune_release_assets(
     Ok(())
 }
 
-/// Record `date`'s readings of a repo's release assets.
+/// Record one read of a repo's release list on `date`: the day itself in
+/// `release_readings`, and a row for each asset in `rows`.
+///
+/// `rows` may be empty, and the day is recorded all the same. An empty list is
+/// an observed zero, and without the day it looked like a day nobody read (see
+/// `migrate_v6`). Written here rather than by a call of its own, so no asset
+/// row can exist on a day the readers below do not know was read.
 ///
 /// A second reading the same day keeps the higher count, so a poll racing an
 /// earlier one never moves a counter backwards, unless the two carry different
@@ -301,6 +307,11 @@ pub fn upsert_release_assets(
     date: &str,
     rows: &[AssetSnapshot],
 ) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO release_readings (repo_id, date) VALUES (?1, ?2)
+         ON CONFLICT(repo_id, date) DO NOTHING",
+        params![repo_id, date],
+    )?;
     let mut stmt = conn.prepare(
         "INSERT INTO release_assets AS t
              (repo_id, date, release_tag, asset_name, download_count, created_at)
@@ -589,7 +600,7 @@ pub fn recent_changes(
             "repos t
              JOIN release_assets a ON a.repo_id = t.id
               AND a.date >= COALESCE(
-                      (SELECT MAX(b.date) FROM release_assets b
+                      (SELECT MAX(b.date) FROM release_readings b
                        WHERE b.repo_id = t.id AND b.date < ?1),
                       ?1)
              WHERE t.tracked = 1 AND t.hidden = 0"
@@ -965,15 +976,35 @@ pub fn dense_series(
     Ok(out)
 }
 
+/// The release download total on each day repo `?1` had its releases read, for
+/// the days `days` picks out of `r`: always a literal from this module, never
+/// input.
+///
+/// A day read with nothing listed totals zero, but only for a repo that has
+/// had an asset at some point. For any other the zero is just as true and says
+/// nothing: every repo that ships no releases would gain a Downloads tile and
+/// a zero in the Downloads column. Such a repo has no rows here at all.
+fn release_totals_sql(days: &'static str) -> String {
+    format!(
+        "SELECT r.date, COALESCE(SUM(a.download_count), 0)
+         FROM release_readings r
+         LEFT JOIN release_assets a ON a.repo_id = r.repo_id AND a.date = r.date
+         WHERE r.repo_id = ?1 AND {days}
+           AND EXISTS (SELECT 1 FROM release_assets WHERE repo_id = ?1)
+         GROUP BY r.date"
+    )
+}
+
 /// Per-day total release downloads, dense over the trailing `days` window
 /// ending today — the `downloads_total` chart series.
 ///
-/// A day's total is the sum of that day's rows, and a day with no rows carries
-/// the previous total. That holds because a day's rows are a complete reading:
-/// the collector writes every asset of every release whenever `/releases`
-/// answers, and nothing when it does not. An asset missing from a day that has
-/// rows is one GitHub no longer lists — renamed or deleted — not one that went
-/// unread.
+/// A day's total is the sum of that day's rows, and a day whose releases were
+/// not read carries the previous total. That holds because a day's rows are a
+/// complete reading: the collector writes every asset of every release whenever
+/// `/releases` answers, and nothing when it does not. An asset missing from a
+/// day that was read is one GitHub no longer lists — renamed or deleted — not
+/// one that went unread, and a day read with nothing listed is a zero (see
+/// [`release_totals_sql`]).
 ///
 /// The rejected alternative carried each `(release_tag, asset_name)` pair
 /// forward on its own. GitHub keeps an asset's count across a rename, so that
@@ -983,8 +1014,7 @@ pub fn dense_series(
 /// still keeps deleted assets, needs a migration, and has no ids for the rows
 /// already written.
 ///
-/// A day before the first observation is `None`, not zero: a repo with no
-/// releases yet must not plot a flat zero line. A new release's asset raises
+/// A day before the first reading is `None`, not zero. A new release's asset raises
 /// the total on the day it first appears, which is a genuine step rather than
 /// an artefact.
 ///
@@ -1003,11 +1033,7 @@ pub fn dense_downloads_total(
 
     // In-window day totals, keyed by date for O(1) lookup while walking the
     // calendar below.
-    let mut stmt = conn.prepare(
-        "SELECT date, SUM(download_count) FROM release_assets
-         WHERE repo_id = ?1 AND date >= ?2 AND date <= ?3
-         GROUP BY date",
-    )?;
+    let mut stmt = conn.prepare(&release_totals_sql("r.date BETWEEN ?2 AND ?3"))?;
     let observed: std::collections::HashMap<String, i64> = stmt
         .query_map(params![repo_id, start_str, end_str], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -1015,16 +1041,17 @@ pub fn dense_downloads_total(
         .collect::<Result<_, _>>()?;
 
     // The pre-window seed: the total of the newest day read before the window
-    // opens. `SUM` over no rows is NULL, which is the `None` a repo with no
-    // earlier reading needs.
-    let mut carried = conn.query_row(
-        "SELECT SUM(download_count) FROM release_assets
-         WHERE repo_id = ?1 AND date = (
-             SELECT MAX(date) FROM release_assets WHERE repo_id = ?1 AND date < ?2
-         )",
-        params![repo_id, start_str],
-        |r| r.get::<_, Option<i64>>(0),
-    )?;
+    // opens, `None` for a repo with no earlier reading.
+    let mut carried = conn
+        .query_row(
+            &release_totals_sql(
+                "r.date = (SELECT MAX(date) FROM release_readings
+                           WHERE repo_id = ?1 AND date < ?2)",
+            ),
+            params![repo_id, start_str],
+            |r| r.get::<_, i64>(1),
+        )
+        .optional()?;
 
     let mut out = Vec::with_capacity(days as usize);
     for offset in 0..i64::from(days) {
@@ -1060,12 +1087,17 @@ pub fn dense_downloads_total(
 ///   previous reading *day*: a day's row is that day's last reading, so a
 ///   release published at 09:00 is first read with everything it collected
 ///   until midnight, and treating that as a baseline lost a new release's
-///   whole first day, usually its biggest. With no previous reading (the
-///   repo's first) only an asset uploaded that same day counts.
-/// - **The same asset adds what it gained since its previous reading**,
-///   clamped at zero: GitHub's counter never falls, so a fall is an asset
-///   deleted and uploaded again under the same name before watchpost knew
-///   upload times.
+///   whole first day, usually its biggest. A read that listed nothing is a
+///   reading like any other, so a repo's first release is new against it. With
+///   no previous reading (the repo's first) only an asset uploaded that same
+///   day counts.
+/// - **The same asset adds what it gained since its previous reading**: the
+///   newest earlier one under its name whose upload time matches, or is not
+///   known on either side. A name alone is not an asset: delete `latest.apk`
+///   at 100 and rename `app-2.apk`, at 300, to `latest.apk`, and matching by
+///   name reported 200 downloads nobody made. Clamped at zero: GitHub's
+///   counter never falls, so a fall is an asset deleted and uploaded again
+///   under the same name before watchpost knew upload times.
 /// - **Anything else adds nothing.** An older asset's first reading is a
 ///   baseline: the first sync of a repo with years of releases is not a day
 ///   of downloads. A renamed asset lands here too, because GitHub keeps its
@@ -1091,6 +1123,13 @@ pub fn dense_downloads_total(
 /// a reading day after its upload, such as a draft the token cannot see that
 /// is published later, still counts its first reading as a baseline.
 ///
+/// One over-count is known and accepted. An asset renamed away and later back
+/// is measured from its last reading under the first name, so what it gained
+/// under the second is counted there and again on its return: `x` at 100, `y`
+/// at 100 then 150, `x` at 160 adds 110 for 60 downloads. Matching readings by
+/// upload time across names would mix up assets uploaded in the same second,
+/// which one CI upload does to a whole release.
+///
 /// `rows` must reach back past `?1` to each repo's previous reading day, or the
 /// window's first day would read as every asset's first and its whole level as
 /// a gain. It need not reach further. An asset missing from that one reading
@@ -1106,11 +1145,12 @@ fn asset_gains_cte(rows: &'static str) -> String {
         "seen AS (
              SELECT a.repo_id, a.date, a.release_tag, a.asset_name,
                     a.download_count AS v, a.created_at,
-                    LAG(a.download_count) OVER (
-                        PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date
-                    ) AS prev,
+                    CASE WHEN COALESCE(a.created_at = LAG(a.created_at) OVER w, 1)
+                         THEN LAG(a.download_count) OVER w END AS prev,
                     MIN(a.date) OVER (PARTITION BY a.repo_id, a.created_at) AS first_seen
              FROM {rows}
+             WINDOW w AS (
+                 PARTITION BY a.repo_id, a.release_tag, a.asset_name ORDER BY a.date)
          ),
          readings AS (
              SELECT repo_id, date, v, created_at, first_seen,
@@ -1118,6 +1158,7 @@ fn asset_gains_cte(rows: &'static str) -> String {
                         SELECT p.download_count FROM release_assets p
                         WHERE p.repo_id = seen.repo_id AND p.release_tag = seen.release_tag
                           AND p.asset_name = seen.asset_name AND p.date < seen.date
+                          AND COALESCE(p.created_at = seen.created_at, 1)
                         ORDER BY p.date DESC LIMIT 1
                     )) AS prev
              FROM seen
@@ -1128,7 +1169,7 @@ fn asset_gains_cte(rows: &'static str) -> String {
                     CASE
                         WHEN first_seen = date
                          AND date(created_at) BETWEEN COALESCE(
-                                 (SELECT MAX(p.date) FROM release_assets p
+                                 (SELECT MAX(p.date) FROM release_readings p
                                   WHERE p.repo_id = readings.repo_id AND p.date < readings.date),
                                  date)
                              AND date
@@ -1154,7 +1195,8 @@ fn asset_gains_cte(rows: &'static str) -> String {
 /// reading gained, and growth measured from there subtracted a first release's
 /// whole first day, which the feed did count. A day with no reading is `None`:
 /// what was gained on it is not known, and it is counted on the day of the next
-/// reading. `days == 0` is an empty range, matching [`dense_series`].
+/// reading. A day read with nothing listed gained zero, for a repo that has had
+/// an asset (see [`release_totals_sql`]). `days == 0` is an empty range, matching [`dense_series`].
 pub fn dense_downloads_gained(
     conn: &Connection,
     repo_id: i64,
@@ -1169,7 +1211,13 @@ pub fn dense_downloads_gained(
     // The whole history, because the page's window is all of it.
     let mut stmt = conn.prepare(&format!(
         "WITH {}
-         SELECT date, SUM(gained) FROM asset_gains
+         SELECT date, SUM(gained) FROM (
+             SELECT date, gained FROM asset_gains
+             UNION ALL
+             SELECT date, 0 FROM release_readings
+             WHERE repo_id = ?2 AND date >= ?1
+               AND EXISTS (SELECT 1 FROM release_assets WHERE repo_id = ?2)
+         )
          GROUP BY date",
         asset_gains_cte("release_assets a WHERE a.repo_id = ?2")
     ))?;
@@ -1651,7 +1699,7 @@ pub fn portfolio_history_span(conn: &Connection) -> Result<u32, DbError> {
     Ok(u32::try_from(span).unwrap_or(0))
 }
 
-/// Release downloads to date: the sum of the newest day's rows.
+/// Release downloads to date: the sum over the newest day read.
 ///
 /// Not `SUM(download_count)` over the table — that adds every day's snapshot of
 /// the same cumulative counter and reports a number several times the truth.
@@ -1663,18 +1711,18 @@ pub fn portfolio_history_span(conn: &Connection) -> Result<u32, DbError> {
 /// point of that chart the same number by construction rather than by
 /// agreement.
 ///
-/// `None` for a repo whose releases have never been observed. `SUM` over no rows
-/// is already `NULL`, so the distinction survives the query rather than being
-/// reconstructed after it.
+/// `None` for a repo that has never had an asset, zero for one whose last
+/// release was deleted (see [`release_totals_sql`]).
 pub fn latest_downloads_total(conn: &Connection, repo_id: i64) -> Result<Option<i64>, DbError> {
-    Ok(conn.query_row(
-        "SELECT SUM(download_count) FROM release_assets
-         WHERE repo_id = ?1 AND date = (
-             SELECT MAX(date) FROM release_assets WHERE repo_id = ?1
-         )",
-        params![repo_id],
-        |r| r.get::<_, Option<i64>>(0),
-    )?)
+    Ok(conn
+        .query_row(
+            &release_totals_sql(
+                "r.date = (SELECT MAX(date) FROM release_readings WHERE repo_id = ?1)",
+            ),
+            params![repo_id],
+            |r| r.get::<_, i64>(1),
+        )
+        .optional()?)
 }
 
 /// GHCR container pulls to date: the newest observed `pull_count`.
@@ -3019,6 +3067,50 @@ mod tests {
     }
 
     #[test]
+    fn an_asset_renamed_onto_another_assets_old_name_gains_nothing() {
+        // `latest.apk` is deleted and `app-2.apk` renamed to take its name.
+        // Nobody downloaded anything, so 300 is not "200 more than 100".
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        let one = at(&days_ago(30), "10:00");
+        let two = at(&days_ago(20), "10:00");
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "latest.apk", 100, Some(&one));
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "app-2.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(2), "v1", "latest.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "latest.apk", 305, Some(&two));
+
+        let rows = dense_downloads_gained(&c, 1, 5).unwrap();
+        assert_eq!(values(&rows), vec![Some(0), None, Some(0), Some(5), None]);
+        // The feed reads only from the reading before its window, so a short
+        // one finds the other asset's row by the seek rather than the `LAG`.
+        for days in [7, 3, 2] {
+            let feed = recent_changes(&c, days, 20).unwrap();
+            assert!(deltas_on(&feed, &days_ago(2)).is_empty(), "{feed:?}");
+            assert_eq!(
+                deltas_on(&feed, &days_ago(1)),
+                vec![(ChangeMetric::Downloads, 5)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_seek_past_the_window_ignores_another_assets_reading_too() {
+        // `latest.apk` belonged to the first asset at -6, is absent from the
+        // last reading before the window, and comes back as the second one.
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        let one = at(&days_ago(30), "10:00");
+        let two = at(&days_ago(20), "10:00");
+        seed_uploaded_asset(&c, &days_ago(6), "v1", "latest.apk", 100, Some(&one));
+        seed_uploaded_asset(&c, &days_ago(4), "v1", "app-2.apk", 300, Some(&two));
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "latest.apk", 300, Some(&two));
+
+        assert!(recent_changes(&c, 3, 20).unwrap().is_empty());
+        let gained = dense_downloads_gained(&c, 1, 3).unwrap();
+        assert_eq!(values(&gained), vec![None, Some(0), None]);
+    }
+
+    #[test]
     fn a_repos_first_reading_counts_only_the_assets_uploaded_that_day() {
         // A first sync of a repo with old releases is a reading, not a day of
         // downloads; a release published that same day did collect its 3.
@@ -3798,5 +3890,111 @@ mod tests {
         seed_tracked_repo(&c, 1);
         // An empty cell, not a confident zero.
         assert_eq!(latest_downloads_total(&c, 1).unwrap(), None);
+        // Reading the empty list does not change that: a repo that has never
+        // shipped an asset has no Downloads figure anywhere.
+        upsert_release_assets(&c, 1, &days_ago(2), &[]).unwrap();
+        upsert_release_assets(&c, 1, &days_ago(1), &[]).unwrap();
+        assert_eq!(latest_downloads_total(&c, 1).unwrap(), None);
+        assert_eq!(values(&dense_downloads_total(&c, 1, 3).unwrap()), [None; 3]);
+        assert_eq!(
+            values(&dense_downloads_gained(&c, 1, 3).unwrap()),
+            [None; 3]
+        );
+        assert!(recent_changes(&c, 7, 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_the_last_release_takes_its_downloads_off_the_total() {
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        seed_asset(&c, 1, &days_ago(5), "app.bin", 495);
+        seed_asset(&c, 1, &days_ago(4), "app.bin", 500);
+        // -3d: not read, so 500 stands. -2d on: read, and nothing is listed.
+        for day in [2, 1] {
+            upsert_release_assets(&c, 1, &days_ago(day), &[]).unwrap();
+        }
+
+        assert_eq!(latest_downloads_total(&c, 1).unwrap(), Some(0));
+        assert_eq!(
+            values(&dense_downloads_total(&c, 1, 5).unwrap()),
+            [500, 500, 0, 0, 0].map(Some)
+        );
+        // Carried into a window that opens after the deletion, too.
+        assert_eq!(values(&dense_downloads_total(&c, 1, 1).unwrap()), [Some(0)]);
+        // Nobody un-downloaded anything, and the two empty reads are readings.
+        assert_eq!(
+            values(&dense_downloads_gained(&c, 1, 5).unwrap()),
+            [Some(5), None, Some(0), Some(0), None]
+        );
+        let feed = recent_changes(&c, 7, 20).unwrap();
+        assert_eq!(feed.len(), 1, "{feed:?}");
+        assert_eq!(
+            deltas_on(&feed, &days_ago(4)),
+            vec![(ChangeMetric::Downloads, 5)]
+        );
+    }
+
+    #[test]
+    fn a_first_release_read_the_day_after_its_upload_counts_in_full() {
+        // The list was read, empty, at -2. The release went up later that day
+        // and is first read at -1, holding nothing but new downloads.
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        upsert_release_assets(&c, 1, &days_ago(2), &[]).unwrap();
+        let up = at(&days_ago(2), "23:30");
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", 80, Some(&up));
+
+        assert_eq!(
+            values(&dense_downloads_gained(&c, 1, 3).unwrap()),
+            [Some(0), Some(80), None]
+        );
+        // The empty read is an observed zero, so the line rises from it.
+        assert_eq!(
+            values(&dense_downloads_total(&c, 1, 4).unwrap()),
+            [None, Some(0), Some(80), Some(80)]
+        );
+        // The window that opens on the release's day reads the same day before.
+        for days in [7, 2] {
+            assert_eq!(
+                deltas_on(&recent_changes(&c, days, 20).unwrap(), &days_ago(1)),
+                vec![(ChangeMetric::Downloads, 80)]
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_asset_first_listed_after_an_empty_read_is_still_a_baseline() {
+        // Uploaded weeks before the empty read: a draft published late, or a
+        // repo made visible again. Its count was not collected since then.
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        upsert_release_assets(&c, 1, &days_ago(2), &[]).unwrap();
+        let up = at(&days_ago(20), "10:00");
+        seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", 80, Some(&up));
+
+        assert_eq!(
+            values(&dense_downloads_gained(&c, 1, 3).unwrap()),
+            [Some(0), Some(0), None]
+        );
+    }
+
+    #[test]
+    fn reading_the_releases_twice_in_a_day_records_one_reading_and_counts_once() {
+        let c = test_conn();
+        seed_tracked_repo(&c, 1);
+        let up = at(&days_ago(1), "10:00");
+        upsert_release_assets(&c, 1, &days_ago(2), &[]).unwrap();
+        // Empty at first, then a release, then the same release again.
+        upsert_release_assets(&c, 1, &days_ago(1), &[]).unwrap();
+        for n in [30, 40] {
+            seed_uploaded_asset(&c, &days_ago(1), "v1", "app.bin", n, Some(&up));
+        }
+
+        assert_eq!(count_rows(&c, "release_readings"), 2);
+        assert_eq!(latest_downloads_total(&c, 1).unwrap(), Some(40));
+        assert_eq!(
+            values(&dense_downloads_gained(&c, 1, 3).unwrap()),
+            [Some(0), Some(40), None]
+        );
     }
 }

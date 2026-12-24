@@ -21,7 +21,9 @@ use crate::routes::html::analytics::{
     Totals, analytics_body,
 };
 use crate::routes::html::{ALL_MIN_DAYS, NavItem, base, parse_days};
-use crate::series::{add_into, growth, per_period, per_period_vs_previous, sum_observed};
+use crate::series::{
+    add_into, growth_per_period, per_period, per_period_vs_previous, sum_observed,
+};
 use crate::state::AppState;
 use crate::types::{Metric, RepoChange};
 
@@ -104,11 +106,11 @@ fn load(conn: &Connection, selected: i64) -> Result<PageData, DbError> {
         // Each badge is every repo's own growth added up, never growth over
         // the summed curve. The curve steps up on the day a repo is first
         // read, and measured across that step a newly tracked 500-star repo
-        // read as "+500". Per repo, `growth` anchors on a first real reading,
+        // read as "+500". Per repo, `growth` starts from a real reading,
         // so the badge always equals the leaderboard's Growth column summed.
         // `add_into` keeps a repo with no reading in the window out of the sum
         // rather than adding a zero.
-        let star_growth = per_period(&stars, growth);
+        let star_growth = growth_per_period(&stars);
         add_into(&mut totals.stars_delta, star_growth.into_iter());
         for (delta, metric) in [
             (&mut totals.forks_delta, Metric::Forks),
@@ -120,7 +122,7 @@ fn load(conn: &Connection, selected: i64) -> Result<PageData, DbError> {
                     .into_iter()
                     .map(|(_, value)| value)
                     .collect();
-            add_into(delta, per_period(&series, growth).into_iter());
+            add_into(delta, growth_per_period(&series).into_iter());
         }
 
         let views: Vec<Option<i64>> =

@@ -496,6 +496,27 @@ async fn the_leaderboard_reports_growth_over_the_selected_period() {
     );
 }
 
+/// Stars gained on the first day of the window are part of it, in the column
+/// and in the portfolio badge, as they are in the feed below them.
+#[tokio::test]
+async fn growth_counts_the_first_day_of_the_window() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A, true).await;
+    h.seed_stars(ID_A, days_ago(20), 100).await;
+    h.seed_stars(ID_A, days_ago(6), 200).await;
+
+    let body = h.body("/analytics?days=7").await;
+
+    assert!(
+        body.contains(r#"<span data-period-value="7">+100</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+100</span>"#),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn a_repo_first_seen_inside_the_window_reports_no_growth_not_its_whole_count() {
     let h = harness();

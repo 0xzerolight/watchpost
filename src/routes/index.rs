@@ -67,11 +67,14 @@ pub async fn index_page(
             queries::repo_overview(c)?
                 .into_iter()
                 .map(|repo| {
-                    let spark = queries::dense_series(c, repo.repo_id, Metric::Stars, SPARK_DAYS)?
-                        .into_iter()
-                        .map(|(_, value)| value)
-                        .collect();
-                    Ok((repo, spark))
+                    // One day more than the line draws: the level its growth
+                    // is measured from.
+                    let stars =
+                        queries::dense_series(c, repo.repo_id, Metric::Stars, SPARK_DAYS + 1)?
+                            .into_iter()
+                            .map(|(_, value)| value)
+                            .collect();
+                    Ok((repo, stars))
                 })
                 .collect::<Result<_, DbError>>()
         })

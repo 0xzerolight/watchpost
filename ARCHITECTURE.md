@@ -70,15 +70,23 @@ The schema is deliberately opinionated about what a missing number means:
   collector never reads it, so a chart switched back on shows its whole history.
 - A day's release-asset rows are that day's complete asset list: a `/releases` read either lists
   every asset or writes nothing, and a later read the same day removes the assets it no longer
-  lists. The download total is the newest such day's sum, so an asset GitHub stops listing, renamed
+  lists. `release_readings` records every day that was read, so an empty list is a zero rather
+  than a day not observed; a repo that has never had an asset still shows no download figure. The
+  download total is the newest such day's sum, so an asset GitHub stops listing, renamed
   or deleted, drops out rather than being carried forward on its own. Download growth is measured
   per asset instead: each adds what it gained since its own previous reading, so an asset or release
-  that leaves lowers the total without counting as negative downloads. A period's growth is the sum
+  that leaves lowers the total without counting as negative downloads. When the total fell inside
+  the selected period, a note under the Downloads chart says how many downloads left with it: each
+  day's total before, plus that day's gains, less its total after. A period's growth is the sum
   of its days' gains, and unknown when nothing was read in it. An asset uploaded since the
   repo's previous reading day adds its whole count, because it started from zero; any other first
-  reading is a baseline. `release_assets.created_at` is GitHub's upload time, which a rename keeps
-  and a re-upload changes. It is NULL on rows written before schema v5 until a sync stamps the
-  asset's time onto them.
+  reading is a baseline. An asset's previous reading is the newest one under its name with the same
+  upload time, so an asset renamed onto a name another one had is not measured against it. One
+  over-count is accepted: an asset renamed away and back is measured from its last reading under
+  the first name, so what it gained under the second counts twice. `release_assets.created_at` is
+  GitHub's upload time, which a rename keeps and a re-upload changes. It is NULL on rows written
+  before schema v5 until a sync stamps the asset's time onto them. Empty reads made before schema
+  v6 were not recorded.
 - Before any schema upgrade the database is copied through SQLite's backup API to
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
@@ -120,11 +128,17 @@ and the figures are still correct with JavaScript off, which the chart above the
 star curve adds each tracked repo's carried-forward daily level. A repo watchpost had not started
 watching yet contributes nothing to the days before its first reading rather than a zero, so the
 curve on those days is the other repos alone; the day that repo is first read is a genuine step up
-in the total. The same rule makes the growth column honest: it measures from a repo's first
-*observed* value inside the window, not from the window's edge, so a repo first seen halfway
-through reports the movement between two real readings instead of its entire star count. The
-portfolio badges are the sum of those per-repo growth figures, so a repo's first reading steps the
-curve up without counting as growth, and a badge always equals its Growth column added up.
+in the total. The portfolio badges are the sum of the per-repo growth figures, so a repo's first
+reading steps the curve up without counting as growth, and a badge always equals its Growth column
+added up.
+
+**N days of growth hold N days of movement.** The growth of a level (stars, forks, watchers, open
+issues and PRs, container pulls) is its last value minus the last value before the window opened, so the
+window's first day counts like the others and the figure agrees with the Recent changes feed. When
+nothing was read before the window, the first value observed inside it is the base: not observed is
+not zero, and a repo first seen halfway through reports the movement between two real readings
+instead of its entire star count. "All" always starts from the first reading. Download growth is
+the sum of each day's gains instead, under the storage rules above.
 
 **Gaps mean "not observed".** If the app was down for a day, that day has no row, and rate metrics
 (views, clones) render as a gap rather than as zero — an honest hole beats an invented zero.
@@ -144,8 +158,10 @@ so the two are not read off the same days.
 **Stars are backfilled once.** On first sync of a repo, watchpost walks the stargazers API to
 reconstruct the star history from before it was installed. GitHub stops paginating that endpoint at
 40,000 stars, so for larger repos only the first 40,000 stargazers — the oldest ones — can be
-reconstructed. The history between there and today is missing: the curve covers the early growth,
-then jumps to the current total, and daily sampling takes over from the first sync onwards.
+reconstructed. The replayed history stops there, at 40,000 stars, and the chart shows a step where
+it meets the first real reading. That step also reads as stars gained on the day of the first sync,
+in the Recent changes feed and in every growth figure whose period holds that day. Daily sampling
+takes over from then on.
 
 **Times display in `WATCHPOST_TZ`; days are UTC.** Timestamps you read — "last synced", the
 `--doctor` rate-limit reset, and the day a new event defaults to — render in the zone you
