@@ -1043,9 +1043,11 @@
       var rule = document.createElement("div");
       rule.className = "wp-tip-sep";
       tip.appendChild(rule);
-      var key = chart.data.labels[index];
+      // The bucket's width decides, not its key: a week's key is its Monday,
+      // so an event on that day matched it and lost its date.
+      var wide = chart.$wp.kind !== "day";
       events.forEach(function (ev) {
-        tip.appendChild(eventLine(ev, ev.date !== key));
+        tip.appendChild(eventLine(ev, wide));
       });
     }
 
@@ -1519,8 +1521,8 @@
 
     /*
      * What this file keeps on a chart beyond what Chart.js knows about: the
-     * events to mark, the date → column map that places them, the tooltip
-     * headings, and which buckets were only partly observed (`barFill`).
+     * events to mark, the date → column map that places them, how wide a
+     * column is, the tooltip headings, and which buckets were only partly observed (`barFill`).
      *
      * Attached after construction — the first render happens inside the
      * constructor, before this exists, which is why the plugin treats a missing
@@ -1535,6 +1537,7 @@
     chart.$wp = {
       events: events,
       bucketOf: view.bucketOf,
+      kind: view.kind,
       titles: coverage.titles,
       partial: coverage.partial,
     };
@@ -1580,6 +1583,7 @@
     var coverage = bucketCoverage(spec, view);
     chart.$wp.events = events;
     chart.$wp.bucketOf = view.bucketOf;
+    chart.$wp.kind = view.kind;
     chart.$wp.titles = coverage.titles;
     chart.$wp.partial = coverage.partial;
     chart.update("none");
