@@ -14,9 +14,347 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   needs 1.89 or newer. The Docker image already builds on a newer toolchain and is unaffected. The
   CI MSRV job, the README badge and CONTRIBUTING.md moved with it.
 
+- **A malformed `.env` is reported at startup.** A line that does not parse, such as an unquoted
+  value with spaces, ended the loading of the file there, and the error was discarded: every later
+  setting silently took its default. The example file's own `WATCHPOST_CRON` line did this once
+  uncommented. watchpost now prints the file and the line number to stderr, says that the settings
+  from there on were not loaded, and starts as before. The line itself is never printed, because it
+  can hold the token. The example is quoted now. Refusing to start was rejected: every setting has a
+  default, and a service that runs on them with a warning beats one that does not run.
+
+- **Repositories deleted on GitHub leave the picker, tracked or not.** Discovery compared only the
+  tracked repositories with GitHub's listing, so a deleted, transferred or no longer accessible one
+  that nobody tracked was offered in Settings for good. Every known repository is compared now, and
+  one that is listed again comes back by itself. A listing that is empty or misses every tracked
+  repository is still not trusted and hides nothing.
+
+- **`--doctor` says when it created the database.** Opening the database creates a missing file, and
+  the check for the file came afterwards, so a mistyped `WATCHPOST_DB_PATH` read `exists: yes` over
+  an empty database. It now reads `exists: no (created now)`. A `WATCHPOST_CRON` that is not a valid
+  six-field expression is also named as such, where the report used to print the default schedule as
+  if the variable had set it.
+
+- **The analytics page no longer reads the whole download history to draw Recent changes.** The feed
+  covers two weeks, but its download query ran over every asset reading ever stored while holding
+  the one database connection, so every other page waited for it. With three repos, 240 release
+  assets and two years of history it took about 12 seconds in a debug build and now takes about 0.1.
+  It starts each repo at its last reading before the window and looks up an older one only for an
+  asset missing from that reading. The figures are unchanged.
+
+- **Repositories are listed alphabetically whatever their case.** The picker in Settings, the
+  dashboard and the repo switcher used SQLite's default order, which puts every capital letter
+  before every lower-case one, so `octo/Zeta` came before `octo/alpha`.
+
+- **A release tag publishes only when it matches the version and passes the gate.** The publish
+  workflow built an image from any `v*` tag, so a tag pushed before the version bump, or on a
+  failing commit, would have shipped. It now compares the tag with `version` in `Cargo.toml` and
+  runs `make ci` before building. `latest` was also moved by every tag; it now follows stable
+  versions only, so a pre-release no longer reaches everyone who pulls. A backport tag still moves
+  it.
+
+### Fixed
+
+- **An expired token or a network outage no longer keeps repositories from syncing for hours.** Only
+  a rate limit was recognised as a failure that is not the repository's own. A rejected token (401)
+  and an unreachable GitHub were charged to every tracked repository, whose backoff grew to as much
+  as a day, and Sync now skips a repository in backoff: after pasting a new token nothing synced,
+  and the star, fork and download readings of those days were lost. Both now stop the cycle, as a
+  rate limit does, and the sync panel names the cause. No repository's backoff grows, so the next
+  cycle tries them all. The repositories the cycle did not reach still carry the reason, so the
+  "failed their last sync" line appears as before. One timed-out request is not taken as an outage:
+  the cycle stops only when no request for a repository got through.
+
+- **Saving a new token ends every repository's backoff.** A repository refused under the old token,
+  for a missing permission for example, can wait up to a day before its next try. The new token is
+  the likely cure, so the next sync tries every repository. A sync already running on the old token
+  stops at its next failure instead of putting repositories back into backoff or reporting the new
+  token as rejected.
+
+- **A rate limit met while listing repositories stops the cycle.** It was logged and ignored, so the
+  cycle went on sending requests under the limit, and with nothing tracked the panel said "Nothing
+  to sync yet" instead of naming the limit.
+
+- **GitHub Enterprise Server works with rate limiting turned off.** Such a server answers
+  `/rate_limit` with a 404, which was the only check a token had to pass, so the setup page rejected
+  every valid token and `--doctor` failed a healthy install. On that answer watchpost now asks the
+  authenticated `/user` instead. The 404 alone is not accepted, because a wrong
+  `WATCHPOST_GITHUB_API_BASE` answers with one too.
+
+- **A blank environment variable counts as unset.** `WATCHPOST_DB_PATH=` opened SQLite's private
+  temporary database, which held all history and the saved token until the next restart discarded
+  them. A blank `WATCHPOST_CRON` overrode the interval saved in Settings, a blank `WATCHPOST_LOG`
+  hid every warning, and a blank port, timezone or API base stopped the start. Values are also
+  trimmed now, as the token's already was.
+
+- **The star backfill no longer writes another repository's history.** When a repository's old name
+  has gone to a new one, its sync refuses to write, but the one-time star backfill later in the same
+  cycle used the name without that check and marked the result final. It now passes over a
+  repository that is in backoff, which that refusal sets, or that the cycle skipped for one.
+
+- **A long secondary rate limit is not retried early.** A `retry-after` above two minutes was cut to
+  two minutes and followed by a request GitHub had asked not to receive. The cycle now stops at once
+  and waits for the full time.
+
+- **All-time referrer and path views keep growing under steady traffic, so existing figures rise
+  after this upgrade.** GitHub reports each referrer and path as a rolling 14-day total, and the
+  tables added up that total's day-over-day increases. Under steady traffic the views leaving the
+  window hide the ones arriving, so a source sending ten views a day stopped at 140 for good and one
+  old spike outranked it. The figure is now rebuilt from the stored totals by chaining windows at
+  least 15 days apart, which share no day. It never exceeds the real traffic. It still falls short
+  for the time before the first run, for days that went unread, and while a source was too quiet for
+  GitHub's top ten. Nothing is re-collected: the stored history gives the new figures on the first
+  page load, and the order of the tables can change with them.
+
+- **A popular path shows its current title.** A page renamed on GitHub kept whichever of its titles
+  came last in the alphabet. The table now shows the newest one read.
+
+- **The dashboard keeps showing stars, forks and issues when one GitHub request fails.** Cards,
+  portfolio totals and the leaderboard read every figure from the newest stored day. If only traffic
+  had answered that day, the star count read "—" beside a chart still drawing it, the portfolio
+  total dropped, and the repo fell to the bottom of the leaderboard. Each figure now carries its own
+  last known value, as the charts always have.
+
+- **A repo's first release counts in its downloads badge.** Recent changes reported a new release's
+  first-day downloads while the badge on the repo page showed ±0, because the badge measured growth
+  from a level that already included that day. The badge now adds up each day's own gain, the number
+  the feed shows. Two effects follow: a 7-day figure covers all seven days rather than the six steps
+  between them, and a period in which no release data was read shows "—" instead of ±0.
+
+- **Referrer and path deltas in the JSON export no longer compare unrelated fortnights.**
+  `count_delta` and `uniques_delta` subtracted the previous reading even when it was more than two
+  weeks older. The two counts then cover separate periods, and the result also changed as the row
+  aged. A reading at least 14 days after the previous one now carries its whole count. Rows older
+  than 21 days keep the delta they were stored with.
+
+- **A failed upgrade no longer uses up the pre-upgrade backups.** Each schema step was committed on
+  its own, so an upgrade that failed halfway left an intermediate version. Under `restart:
+  unless-stopped` every retry backed that version up again until the only copy from before the
+  upgrade was pruned. All steps now run in one transaction and a failure leaves the database at its
+  old version. A backup that fails partway is deleted rather than kept as one of the three.
+
+- **Plain HTTP keeps working after an HTTPS visit to the same hostname.** The CSRF cookie had one
+  name for both schemes. A browser never lets a plain-HTTP response overwrite a `Secure` cookie, nor
+  sends that cookie over plain HTTP, so one visit through a TLS proxy left every form and button on
+  the plain-HTTP address answering 403 for the cookie's thirty days. The cookie is now
+  `__Secure-wp_csrf` when `X-Forwarded-Proto` says HTTPS and `wp_csrf_http` otherwise, and each
+  request is checked against its own scheme's name only. Accepting either name was rejected: over
+  HTTPS it would honour a cookie planted from plain HTTP. Neither name is the old `wp_csrf`: a
+  browser that visited an earlier version over HTTPS still holds that one as a `Secure` cookie,
+  which plain HTTP can neither send nor replace, so keeping the name for plain HTTP would have left
+  exactly the browsers already locked out as they were. A page left open during the upgrade gets one
+  403 until it is reloaded.
+
+- **Event dates must fall between 1970 and 9999.** A half-typed year such as `0026`, or one with
+  five digits, was accepted and stored. The date column is ordered as text, so a five-digit or
+  negative year sorted before every real date. Adding and editing an event now both refuse such a
+  date with a message under the field.
+
+- **A sorted table is no longer cached as the whole repo page.** `/repos/{id}` answers a table sort
+  with just that table, at the page's own address, and `/settings` does the same for its repo list.
+  The response did not say so, so a cache was free to show the bare table to someone opening the
+  page. `Vary` now names `hx-target` beside `accept-encoding`, on every response, so a new fragment
+  cannot forget it.
+
+- **A repeated query key opens the default view.** `/repos/{id}?days=7&days=30`, and the same on
+  `/analytics`, answered an unstyled plain-text 400, although any other unusable value already fell
+  back to the default. A repeated key now does too.
+
+- **The repository picker fills in by itself on a first run.** Saving a token starts the first
+  discovery and opens Settings at once, so the picker was drawn before GitHub had answered and
+  stayed empty until a reload, under a line asking the reader to load what was already loading. It
+  now says the repositories are loading. The status poll that finds a sync finished sends an
+  `HX-Trigger: wp-synced` header, and one listener in `app.js` fetches the picker again. The same
+  refresh brings "Last synced", the error marks and an outdated save notice up to date after every
+  sync. A picker that holds unsaved ticks, keyboard focus or a request in flight is left alone, and
+  that is checked again when the answer arrives, so a box ticked in between is kept.
+
+- **Saving the picker no longer untracks a repository it did not show.** An unticked box sends
+  nothing, so the handlers read every repository missing from the form as cleared. A tracked
+  repository that GitHub had stopped listing and that came back while the page was open was
+  therefore untracked by the next save, and stopped being collected. The form now names the rows it
+  showed, and only those can change. Both picker writes also run in one transaction.
+
+- **A "session expired" message stays until it is read.** While a sync ran, the status poll cleared
+  any error message within two seconds. The guard against that inspected the element that made the
+  request, which the poll's own swap had already removed. It now asks whether the reader started the
+  request, and a message a poll raised itself still clears when polling recovers.
+
+- **A failed read no longer claims a change was lost.** A server error on a sort link or a poll said
+  "your change was not saved", though there was no change. It now says the page could not be
+  updated.
+
+- **Settings keeps the keyboard where it was.** Saving the start page, the interval or the token
+  with the keyboard dropped focus to the top of the page, because focus is restored by id and those
+  buttons had none. A refused token on Settings is now marked and explained at its field, as on the
+  setup page: both pages render one form where there were two copies that had drifted apart. The
+  interval's format hint is tied to its field. A refusal that arrives after the reader has moved to
+  another field leaves the caret there.
+
+- **Settings confirmations and spinners are right for screenreaders.** "Saved." in three panels
+  arrived with a live role inside a swap, which some screenreaders skip. It now goes through the
+  page's one live region. Idle spinners no longer expose a permanent "Loading" beside every button.
+
+- **"Next sync" shows minutes.** The countdown cut to whole hours, so an interval just saved as 6h
+  was answered with "in 5h". It now reads "in 5h 59m".
+
+- **The setup page says what needs JavaScript there.** Without JavaScript it spoke of charts and
+  totals it does not have. It now says that saving the token needs JavaScript and names
+  `WATCHPOST_GITHUB_TOKEN` as the alternative.
+
+- **The y axis no longer repeats one label on every gridline.** Totals of 10,000 and over were
+  always shortened to one decimal, but the stars, downloads and container pulls axes do not start at
+  zero, so a move from 52,376 to 52,382 printed "52.4K" five times. The axis now shortens only when
+  its step is wide enough for the short form to tell neighbouring lines apart, and prints the full
+  figure otherwise. One format is used for the whole axis.
+
+- **A repository with no stars gets an axis from zero.** Chart.js widens a range of one value by one
+  in each direction, so an all-zero series was drawn on an axis from -1 to 1. No series here can be
+  negative, so the axis minimum is held at zero.
+
+- **Counts have thousands separators everywhere.** Tiles, cards and tables printed "1234567" while
+  the tooltip printed "1,234,567" in the browser's own locale and the axis "1.2M". Every printed
+  count now goes through one formatter in `ui.rs`, and the charts are fixed to the same separator.
+  An unobserved figure is still a dash. Attributes, the JSON islands and the CSV export keep bare
+  digits.
+
+- **The 1-year view no longer calls days it cut off "not observed".** 365 days is not a whole number
+  of weeks, so the first column usually starts mid-week, and its heading said "4 of 7 days observed"
+  although the other three had been. It now says "4 of 7 days in this period" and mentions
+  observation only when a day inside the period is really missing. The column is still drawn faded,
+  because it sums fewer days than its neighbours.
+
+- **An event on a Monday keeps its date in a weekly tooltip.** The tooltip left the date out when it
+  matched the column's key, which is right for a one-day column, but a week's key is its Monday. The
+  width of the column now decides.
+
+- **On a touch screen, tapping a column with an event shows its figures.** A tap is the only way to
+  open the tooltip there, and it also counted as the click that jumps to the events table, so the
+  chart scrolled away before it could be read. On a touch pointer only the event's dot jumps now. A
+  mouse click anywhere in the column still does.
+
+- **Charts describe themselves to a screenreader.** The accessible name was a fixed "Stars over
+  time". It now gives the period, the first and last observed values, the highest and when, and how
+  many days, weeks or months were not observed, and it follows the period selector. Uniques are
+  never totalled.
+
+- **Back after sorting a table no longer leaves blank charts.** With htmx's history cache off, a
+  miss made htmx fetch the page and swap its body in, and charts are built only when a page loads.
+  `refreshOnHistoryMiss` turns that into a real page load.
+
+- **Sparklines are no longer clipped at the top and bottom.** The highest and lowest runs sat on the
+  canvas edge, which cut half the stroke off.
+
+- **The kind filter no longer hides the event you are working on.** Adding an event of a muted kind
+  said "Event added." above a list without it, and an edit refused by the server vanished with its
+  error messages if its new kind was muted. Saving an event now brings its kind back into view and
+  leaves the list open in case the event is one of the older ones, and the row being edited carries
+  no kind for the filter to match. Skipping that row by its class in the script was rejected: htmx
+  keeps the old row's class on the new one until after the filter has run.
+
+- **Hiding every kind says so.** With all kinds muted the events table was a bare header, which
+  reads as a repo with no events. It now says "All kinds are hidden. Press All to show them."
+  Pressing All with nothing muted does nothing, where it used to expand the older events, and a repo
+  without kinds has no filter row.
+
+- **The event edit row labels its fields.** Title, Link and Notes were three unnamed boxes under one
+  "Event" heading, and on a phone, where the headings are gone, none of the five fields had a
+  visible name. The three labels now always show, and Date and Kind show theirs on a phone.
+
+- **A refused event puts the cursor in the field that is wrong.** Focus went to the date or stayed
+  on the button, whichever field had failed. It now goes to the first field with a message, unless
+  you were already typing in one. Cancel returns to that row's Edit button instead of the whole
+  section.
+
+- **Analytics says what its figures cover.** The change under each portfolio total had no period,
+  while the repo page writes "in 30 days"; both now do. When the recent changes list is cut at 20
+  rows it says "Showing the 20 newest changes." It used to send readers to the repository pages for
+  older ones, and those pages have no such list.
+
+- **Traffic tables are readable on a phone.** The "Peak uniques" heading could not wrap, so two
+  number columns took more than half the width and names broke mid-word. The heading wraps now and
+  the names get the space.
+
+- **Small layout fixes.** "+ Add event" stays where it is when it opens, so a second press closes
+  it. "Show all" has the same thin border as the other buttons, the GitHub link matches the text
+  beside it, and the metric tiles' captions line up at every period. Settings buttons no longer
+  touch what is above or below them. On touch screens, the recent changes links, repository names,
+  menus and toolbar buttons are taller.
+
+- **`WATCHPOST_PORT` and `WATCHPOST_HOST` in `.env` no longer break the container.** Compose hands
+  the whole `.env` to the container, so either value moved the app off the port the compose file
+  maps, and the page did not load. Both compose files now set the container side to `0.0.0.0:8080`,
+  which wins over `.env`. An existing install gets this when its compose file is next downloaded, by
+  re-running the installer.
+
+- **`WATCHPOST_HOST_PORT` works when building from source.** `compose.yml` hardcoded 8080, although
+  the README and `.env.example` describe the variable as read by compose.
+
+- **Re-running the installer keeps your port and your compose edits.** With `WATCHPOST_HOST_PORT`
+  unset, a re-run wrote 8080 over the saved port, and the downloaded compose file replaced the
+  existing one without a copy. The saved port is now read back from `.env`, and a compose file that
+  differs is kept as `docker-compose.yml.bak`.
+
+- **The installers no longer damage `.env`.** On Linux and macOS, a file without a final newline had
+  `PUID=` glued onto its last value, which could be the token, and a file holding only the key being
+  replaced ended the script without a message. On Windows, a file with exactly one other line had
+  the port joined onto that line, because PowerShell unrolls a one-element array into a string.
+
+- **The installers report failures as failures.** With Docker installed but stopped they blamed the
+  image's visibility, because `docker compose version` succeeds without a daemon; they now check
+  `docker info`. When the app never answered on `/health` they still printed "watchpost is running";
+  they now stop, and the bash installer exits 1. On Windows an error no longer closes the PowerShell
+  window before it can be read.
+
+- **A cut-off download of `install.sh` or `update.sh` runs nothing.** Piped into bash, each
+  statement ran as it arrived, so a dropped connection could leave half an install. The body is now
+  a function called on the last line.
+
+- **Boot autostart finds Docker outside `/usr/bin`.** The systemd user unit hardcoded
+  `/usr/bin/docker`; the installer now writes the path it found. The unit's `After=` and `Wants=`
+  lines named system units, which a user service cannot see, and are gone. Re-run with
+  `WATCHPOST_AUTOSTART=yes` to rewrite an existing unit.
+
+- **The container repairs wrong ownership inside `data/`.** Only the directory's own owner was
+  checked, so a backup restored with `sudo cp` stayed root-owned and the container exited. Every
+  entry is now checked and only the wrong ones change; one that cannot be changed, such as a
+  read-only mount inside `data/`, is reported as a warning and the container still starts. A
+  database relocated with `WATCHPOST_DB_PATH` no longer has its whole parent directory taken over,
+  only the directory itself and the database's own files, and a path directly in `/` is refused.
+
+- **The documented installer commands pass their variables.** `WATCHPOST_HOST_PORT=9000 curl … |
+  bash` sets the variable for `curl` only, so the installer used 8080 and fetched the compose file
+  from `main`. The variable now sits before `bash`. The README and both scripts also say that
+  `WATCHPOST_REF` pins the compose file and not the image, which is `latest` at every tag.
+
 ### Security
 
-- **Bundled SQLite 3.54.1 (rusqlite 0.41.1, libsqlite3-sys 0.39.1).** RUSTSEC-2026-0459
+- **Private repository names no longer go to github.com from a GitHub Enterprise install.**
+  Container pulls are read from the public package page on github.com, and that request was made
+  whatever `WATCHPOST_GITHUB_API_BASE` said. An Enterprise install therefore sent its repository
+  names to github.com every cycle, and stored the pull count of any public repository with the same
+  name. The scrape and the repo page's GitHub link now exist only when the API base is
+  `api.github.com`. Pull counts already stored are kept.
+
+- **A token from `WATCHPOST_GITHUB_TOKEN` cannot be replaced from a browser.** SECURITY.md says the
+  variable closes that path, and the pages offer no form, but `POST /settings/token` and `POST
+  /setup` still accepted a token and used it until the next restart. Both now refuse before anything
+  is sent or saved.
+
+- **The database and its backups are readable only by the account that runs watchpost.** A token
+  saved in the browser is stored in the database in plaintext, and the file was created with the
+  system's default mode, normally readable by every account on the host. The database, its `-wal`
+  and `-shm` files and each pre-migration backup now have mode 0600 on Unix. An existing database is
+  tightened the next time it is opened; backups already on disk keep their mode. Another host
+  account that reads the file directly, such as a backup job or a `sqlite3` shell, loses access and
+  has to run as the owner or as root. Where the file system does not allow the change, watchpost
+  logs a warning and starts anyway.
+
+- **Only pages set the CSRF cookie.** Any response to a browser without the cookie carried a
+  `Set-Cookie`, including assets, which are `public, immutable` for a year. A shared cache in front
+  of watchpost that stored one with its cookie would have given every visitor the same token. The
+  cookie now travels with HTML responses only; assets, exports and `/health` never set it.
+
+- **Bundled SQLite 3.55.0 (rusqlite 0.44.0, libsqlite3-sys 0.41.0).** RUSTSEC-2026-0459
   (CVE-2026-119375): SQLite before 3.54.0 can return uninitialised page-cache memory in query
   results when it opens a database together with a `-wal` file whose page size differs from the
   database's. watchpost opens only its own database at `WATCHPOST_DB_PATH`, so it is exposed only
@@ -29,6 +367,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   0.5.16 (RUSTSEC-2026-0538), a receive loop a remote sender could keep spinning on Apple and some
   BSD targets. quinn-udp is reqwest's HTTP/3 transport and sits in the lockfile without being
   compiled into the binary.
+
+- **url 2.5.9 and serde_json 1.0.157.** RUSTSEC-2026-0592: `Url::origin()` in url before 2.5.9
+  overflows the stack on a deeply nested `blob:` URL. Three advisories cover serde_json 1.0.154:
+  RUSTSEC-2026-0650, a crafted document that gets past the nesting limit and overflows the stack
+  when parsed into a `Value`; RUSTSEC-2026-0649, a `RawValue` read from a `Map` without validation;
+  and RUSTSEC-2026-0659, undefined behaviour on a map with `bool` keys. watchpost's own code calls
+  none of these: it never asks for a URL's origin, and it reads GitHub's answers into its own types.
 
 ## [1.5.0] - 2026-11-02
 
