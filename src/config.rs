@@ -61,36 +61,29 @@ const TZ_VAR: &str = "WATCHPOST_TZ";
 
 impl Config {
     pub fn from_env() -> Result<Config, ConfigError> {
-        // Trimmed, then required to be non-empty: a token set to "" or to a
-        // stray newline (a secrets file, a quoted .env line) is not a token,
-        // and letting it through only moves the failure to the first 401.
         // Absent is not an error — it is the install that has not been set up
         // yet, and the setup page is where it goes.
-        let github_token = env::var("WATCHPOST_GITHUB_TOKEN")
-            .map(|t| t.trim().to_string())
-            .ok()
-            .filter(|t| !t.is_empty());
+        let github_token = var("WATCHPOST_GITHUB_TOKEN");
 
-        let cron_schedule = env::var("WATCHPOST_CRON").ok();
+        let cron_schedule = var("WATCHPOST_CRON");
 
-        let db_path = env::var("WATCHPOST_DB_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(DEFAULT_DB_PATH));
+        let db_path =
+            var("WATCHPOST_DB_PATH").map_or_else(|| PathBuf::from(DEFAULT_DB_PATH), PathBuf::from);
 
-        let host = env::var("WATCHPOST_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
+        let host = var("WATCHPOST_HOST").unwrap_or_else(|| DEFAULT_HOST.to_string());
 
-        let port = match env::var("WATCHPOST_PORT") {
-            Ok(raw) => raw.parse::<u16>().map_err(|e| ConfigError::BadValue {
+        let port = match var("WATCHPOST_PORT") {
+            Some(raw) => raw.parse::<u16>().map_err(|e| ConfigError::BadValue {
                 var: "WATCHPOST_PORT".to_string(),
                 msg: e.to_string(),
             })?,
-            Err(_) => DEFAULT_PORT,
+            None => DEFAULT_PORT,
         };
 
-        let log_level = env::var("WATCHPOST_LOG").unwrap_or_else(|_| DEFAULT_LOG.to_string());
+        let log_level = var("WATCHPOST_LOG").unwrap_or_else(|| DEFAULT_LOG.to_string());
 
         let github_api_base = parse_api_base(
-            &env::var(API_BASE_VAR).unwrap_or_else(|_| DEFAULT_GITHUB_API_BASE.to_string()),
+            &var(API_BASE_VAR).unwrap_or_else(|| DEFAULT_GITHUB_API_BASE.to_string()),
         )?;
 
         // Same normalization as the API base so `Url::join` behaves; the
@@ -100,8 +93,8 @@ impl Config {
         // Fatal rather than a fallback, unlike WATCHPOST_CRON: a cron typo is
         // visible as "collection never ran", but a timezone typo silently
         // renders UTC — indistinguishable from the setting working.
-        let timezone = env::var(TZ_VAR)
-            .unwrap_or_else(|_| DEFAULT_TZ.to_string())
+        let timezone = var(TZ_VAR)
+            .unwrap_or_else(|| DEFAULT_TZ.to_string())
             .parse::<Tz>()
             .map_err(|e| ConfigError::BadValue {
                 var: TZ_VAR.to_string(),
@@ -138,6 +131,21 @@ impl Config {
             self.timezone.name()
         )
     }
+}
+
+/// One setting from the environment, trimmed, with a blank one read as unset.
+///
+/// Blank is what `VAR=` in a `.env` file, an empty secrets file or a compose
+/// default that expands to nothing leaves behind, and none of those is a
+/// choice. Taking it literally does real harm: SQLite opens an empty path as a
+/// private temporary database that vanishes on exit, a blank cron expression
+/// claims the schedule from the settings page, and a blank token only moves
+/// the failure to the first 401.
+fn var(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Where the token in use came from.
@@ -301,6 +309,32 @@ mod tests {
             assert_eq!(c.github_token, None);
             assert!(c.redacted_summary().contains("github_token=unset"));
         });
+    }
+
+    /// `WATCHPOST_DB_PATH=` used to open SQLite's private temporary database,
+    /// which held everything until the restart that discarded it.
+    #[test]
+    fn a_blank_variable_reads_as_unset() {
+        const VARS: [&str; 8] = [
+            "WATCHPOST_GITHUB_TOKEN",
+            "WATCHPOST_CRON",
+            "WATCHPOST_DB_PATH",
+            "WATCHPOST_HOST",
+            "WATCHPOST_PORT",
+            "WATCHPOST_LOG",
+            API_BASE_VAR,
+            TZ_VAR,
+        ];
+        // `Config` has no `PartialEq`; its `Debug` names every field.
+        let config_with = |value: Option<&str>| {
+            temp_env::with_vars(VARS.map(|name| (name, value)), || {
+                format!("{:?}", Config::from_env().unwrap())
+            })
+        };
+        let unset = config_with(None);
+        for raw in ["", "   ", "\n"] {
+            assert_eq!(config_with(Some(raw)), unset, "{raw:?}");
+        }
     }
 
     /// A token of blanks is the shape a quoted `.env` line or an empty secrets
