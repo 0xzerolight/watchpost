@@ -2925,7 +2925,13 @@
     // it is reading it.
     var wasOpen = !!picker.querySelector("details[open]");
     htmx
-      .ajax("GET", "/settings", { target: "#repos-picker", swap: "outerHTML" })
+      .ajax("GET", "/settings", {
+        // Without a source htmx marks `<body>` as busy, which shows every
+        // spinner on the page. This element holds none.
+        source: "#wp-live",
+        target: "#repos-picker",
+        swap: "outerHTML",
+      })
       .then(function () {
         var more = document.querySelector("#repos-picker details");
         if (more && wasOpen) {

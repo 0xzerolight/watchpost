@@ -259,6 +259,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // ticks nobody has saved.
         r#"addEventListener("wp-synced""#,
         "data-unsaved",
+        // Lose the source and htmx marks `<body>` busy for that refresh, which
+        // lights every spinner on Settings.
+        r##"source: "#wp-live""##,
         // The delete button's `hx-confirm` is answered by this listener and by
         // the shell's dialog. Lose either half and the prompt silently reverts
         // to `window.confirm`.
