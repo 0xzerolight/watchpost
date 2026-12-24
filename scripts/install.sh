@@ -85,10 +85,14 @@ upsert_env() {
     elif grep -q "^${key}=" "$file"; then
         local tmp
         tmp="$(mktemp "${file}.XXXXXX")"
-        grep -v "^${key}=" "$file" > "$tmp"
+        # grep exits 1 when this key was the only line in the file.
+        grep -v "^${key}=" "$file" > "$tmp" || true
         echo "${key}=${value}" >> "$tmp"
         mv "$tmp" "$file"
     else
+        # A file saved without a final newline would otherwise have the new
+        # line glued onto its last value.
+        [ -z "$(tail -c1 "$file")" ] || echo >> "$file"
         echo "${key}=${value}" >> "$file"
     fi
     chmod 600 "$file"
