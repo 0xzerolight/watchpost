@@ -3,11 +3,10 @@
 //!
 //! Probing and rendering are split so the report can be tested without a
 //! process exit or a captured stdout: [`probe_db`] and
-//! [`crate::gh_client::GhClient::rate_limit`] gather, [`doctor_report`]
+//! [`crate::gh_client::GhClient::check_token`] gather, [`doctor_report`]
 //! renders and decides pass/fail, and [`run_doctor`] is the thin wiring that
 //! prints and maps the verdict onto an exit code.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use chrono_tz::Tz;
@@ -45,7 +44,10 @@ const SCOPE_HINT: &str = "  hint: watchpost needs a fine-grained PAT with Reposi
 /// What `--doctor` could learn about the database.
 #[derive(Debug, Clone)]
 pub struct DbProbe {
-    pub path_exists: bool,
+    /// Whether the file was there before this run opened it. Opening creates a
+    /// missing one, so a check made afterwards always says yes, and an empty
+    /// database at a mistyped path reads as a lost history.
+    pub path_existed: bool,
     pub writable: bool,
     pub user_version: i64,
     pub counts: Vec<(String, i64)>,
@@ -59,9 +61,9 @@ impl DbProbe {
 }
 
 /// Read schema version, per-table row counts, and the repo list from an
-/// already-open database.
-pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
-    let path_exists = path.exists();
+/// already-open database. `path_existed` is the caller's to observe, because
+/// it has to be read before the database is opened.
+pub async fn probe_db(db: &Db, path_existed: bool) -> Result<DbProbe, DbError> {
     db.call(move |conn| {
         let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // `is_readonly` covers an immutable/readonly-opened file; a data
@@ -76,7 +78,7 @@ pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
         }
         let repos = queries::known_repos(conn)?;
         Ok(DbProbe {
-            path_exists,
+            path_existed,
             writable,
             user_version,
             counts,
@@ -88,10 +90,13 @@ pub async fn probe_db(db: &Db, path: &Path) -> Result<DbProbe, DbError> {
 
 /// Render the report and decide the verdict. `true` means everything the
 /// doctor checked is healthy.
+///
+/// `gh` is `None` without a token, and otherwise what
+/// [`GhClient::check_token`] found.
 pub fn doctor_report(
     cfg: &Config,
     db: &Result<DbProbe, DbError>,
-    gh: &Option<Result<RateLimitInfo, GhError>>,
+    gh: &Option<Result<Option<RateLimitInfo>, GhError>>,
     token: Option<&str>,
     source: TokenSource,
     schedule: &Schedule,
@@ -111,11 +116,20 @@ pub fn doctor_report(
     ));
 
     // "why has it not collected" is the question this tool exists for, and the
-    // schedule now has three possible owners.
+    // schedule now has three possible owners. A rejected WATCHPOST_CRON still
+    // counts as the environment's (it hides the settings form all the same),
+    // but the schedule running is then the default and not what it asked for.
+    let cron_rejected = matches!(
+        schedule,
+        Schedule::Cron(running) if cfg.cron_schedule.as_ref().is_some_and(|set| set != running)
+    );
     out.push_str("schedule\n");
     out.push_str(&format!(
         "  {schedule} ({})\n\n",
         match schedule_source {
+            ScheduleSource::Env if cron_rejected => {
+                "default; WATCHPOST_CRON is not a valid six-field expression"
+            }
             ScheduleSource::Env => "WATCHPOST_CRON",
             ScheduleSource::Database => "settings page",
             ScheduleSource::Default => "default",
@@ -128,7 +142,11 @@ pub fn doctor_report(
             out.push_str(&format!("  path: {}\n", cfg.db_path.display()));
             out.push_str(&format!(
                 "  exists: {}  writable: {}\n",
-                yes_no(probe.path_exists),
+                if probe.path_existed {
+                    "yes"
+                } else {
+                    "no (created now)"
+                },
                 yes_no(probe.writable)
             ));
             out.push_str(&format!("  user_version: {}\n", probe.user_version));
@@ -173,15 +191,22 @@ pub fn doctor_report(
             );
             false
         }
-        Some(Ok(rl)) => {
-            out.push_str(&format!(
-                "  rate limit (core): {} of {} remaining, resets {}\n",
-                rl.remaining,
-                rl.limit,
-                format_reset(rl.reset, cfg.timezone)
-            ));
-            if rl.remaining == 0 {
-                out.push_str("  note: quota exhausted; collection will back off until reset.\n");
+        Some(Ok(budget)) => {
+            match budget {
+                Some(rl) => {
+                    out.push_str(&format!(
+                        "  rate limit (core): {} of {} remaining, resets {}\n",
+                        rl.remaining,
+                        rl.limit,
+                        format_reset(rl.reset, cfg.timezone)
+                    ));
+                    if rl.remaining == 0 {
+                        out.push_str(
+                            "  note: quota exhausted; collection will back off until reset.\n",
+                        );
+                    }
+                }
+                None => out.push_str("  rate limit: not enabled on this server\n"),
             }
             out.push_str(
                 "  token scopes are not readable over the API — if traffic calls 403, see the hint below.\n",
@@ -259,6 +284,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
     // a wizard-supplied token lives: a doctor run that only read the
     // environment would report "no token" on an install that has one and is
     // working.
+    let path_existed = cfg.db_path.exists();
     let (stored, stored_interval, db_probe) = match Db::open(&cfg.db_path) {
         Ok(db) => {
             let stored = db
@@ -269,7 +295,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
                 .call(|c| queries::get_setting(c, queries::SYNC_INTERVAL_KEY))
                 .await
                 .unwrap_or(None);
-            (stored, interval, probe_db(&db, &cfg.db_path).await)
+            (stored, interval, probe_db(&db, path_existed).await)
         }
         Err(e) => (None, None, Err(e)),
     };
@@ -279,7 +305,7 @@ pub async fn run_doctor(cfg: &Config) -> ExitCode {
 
     let gh_result = match token.as_deref() {
         Some(t) => Some(match GhClient::new(t, cfg.github_api_base.clone()) {
-            Ok(gh) => gh.rate_limit().await,
+            Ok(gh) => gh.check_token().await,
             Err(e) => Err(e),
         }),
         None => None,

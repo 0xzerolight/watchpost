@@ -35,14 +35,18 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 - It also fetches the repo's public GHCR package page
   (`github.com/{owner}/{repo}/pkgs/container/{name}`) unauthenticated and reads the container pull
   count off it — no API exposes that number. A 404 means the repo ships no such package and is
-  skipped; the package must be named after the repo for this to find it.
+  skipped; the package must be named after the repo for this to find it. With a GitHub Enterprise
+  `WATCHPOST_GITHUB_API_BASE` this step is off, so github.com never sees those repos' names.
 - A repo is its GitHub id; its name is only the address the calls use. When a renamed repo's old
   name goes to a new repo, discovery moves the history to the new name with the id, and a sync
   that finds another repo's id at the stored name writes nothing.
 - A per-repo failure records `last_error` and an exponential `backoff_until` and the loop moves on;
   one broken repo does not cost the others their pass. Partial success still writes what it got.
-- A rate-limit response is different: it closes the rate gate and aborts the whole cycle, because
-  the budget is global and the remaining repos would only fail too.
+- A failure that is not the repo's own aborts the whole cycle instead, because the remaining repos
+  would only fail too: a rate-limit response, which also closes the rate gate until the limit ends;
+  a rejected token (401); or a repo for which GitHub could not be reached at all. None of them
+  counts towards a repo's backoff, so the next cycle tries every repo again. The last two leave
+  `last_error` on the repos the cycle did not reach. Saving a new token clears every backoff.
 - Writes are day-keyed, NULL-safe, monotonic upserts. A repeated pass on the same UTC day overwrites
   rather than double-counts, so a manual sync is always safe.
 
@@ -52,7 +56,12 @@ The schema is deliberately opinionated about what a missing number means:
 
 - `NULL` is "not observed". `0` is "observed zero". They are not the same and the charts do not
   treat them the same.
-- A daily row holds the last observation of that day, not a sum of the day's polls.
+- A daily row never sums the day's polls. Stars, forks, watchers, open issues and open PRs hold the
+  day's last reading, because they can fall. Everything else holds the day's highest: views, clones,
+  referrers, paths, asset downloads and container pulls. The exception is an asset uploaded again
+  under its old name, whose lower count replaces the old one.
+- Views and clones are that UTC day's own traffic. A referrer or path row is not: its count and its
+  uniques are GitHub's rolling 14-day totals as read that day.
 - Cumulative columns (`repo_stats.stars`, `release_assets.download_count`,
   `container_pulls.pull_count`) carry forward across gaps at render time. Rate columns (views,
   clones) do not.
@@ -61,14 +70,16 @@ The schema is deliberately opinionated about what a missing number means:
   lists. The download total is the newest such day's sum, so an asset GitHub stops listing, renamed
   or deleted, drops out rather than being carried forward on its own. Download growth is measured
   per asset instead: each adds what it gained since its own previous reading, so an asset or release
-  that leaves lowers the total without counting as negative downloads. An asset uploaded since the
+  that leaves lowers the total without counting as negative downloads. A period's growth is the sum
+  of its days' gains, and unknown when nothing was read in it. An asset uploaded since the
   repo's previous reading day adds its whole count, because it started from zero; any other first
   reading is a baseline. `release_assets.created_at` is GitHub's upload time, which a rename keeps
   and a re-upload changes. It is NULL on rows written before schema v5 until a sync stamps the
   asset's time onto them.
 - Before any schema upgrade the database is copied through SQLite's backup API to
-  `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. A database written by a newer
-  build is refused rather than opened.
+  `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
+  transaction, so one that fails leaves the database at its old version. A database written by a
+  newer build is refused rather than opened.
 
 ## Reading the numbers
 
@@ -81,8 +92,15 @@ window. Days before your first run are gone for good — GitHub will not backfil
 **Uniques are never summed.** A unique visitor on Monday may be the same person on Tuesday, so
 adding daily uniques would overcount. Wherever a range covers more than one day — a chart zoomed
 out to weeks or months, or the all-time referrer and path tables — the uniques figure shown is the
-peak daily value in that range, not a total. Counts (non-unique views and clones) are summed,
-because those are events.
+peak value stored for any one day in that range, not a total. For a referrer or path that value is
+itself a 14-day figure. Counts (non-unique views and clones) are summed, because those are events.
+
+**All-time referrer and path views are rebuilt, not summed.** GitHub reports each referrer and path
+as a rolling 14-day total, so two stored days mostly count the same views. The tables chain windows
+that share no day: a row's total is its own count on top of the total from at least 15 days before
+it, or the previous row's total where that is larger. The figure is never above the real traffic. It
+falls short for the time before the first run, for days that went unread, and while a source was too
+quiet for GitHub's top ten.
 
 **The period selector is a zoom, not a query.** A repo page opens on its whole history and ships
 every day of it to the browser, so switching to 7, 30, 90 days or a year is instant and offline;

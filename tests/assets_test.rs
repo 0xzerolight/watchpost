@@ -38,7 +38,7 @@ fn app() -> Router {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base.clone(),
+        github_page_base: Some(base.clone()),
         timezone: Tz::UTC,
     };
     router(Arc::new(AppState::new(

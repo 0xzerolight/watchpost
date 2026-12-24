@@ -597,7 +597,8 @@ pub fn sync_status_fragment(status: &SyncStatus, tz: Tz) -> Html {
 ///
 /// A green "Synced 0 repos" used to cover four different cycles: one with
 /// nothing tracked, one where every tracked repo was in backoff, one the rate
-/// limit stopped, and one that could not read its repo list. Each now says
+/// limit stopped, and one that could not read its repo list. A rejected token
+/// and an unreachable GitHub stop a cycle too. Each now says
 /// which it was, and only a cycle that synced something without being stopped
 /// is a success. A rate limit that lands during the star backfill, after every
 /// repo synced, reads "sync stopped after 6 of 6", which is what happened.
@@ -635,6 +636,16 @@ fn done_headline(
             html! {
                 "Sync stopped: the repository list could not be read. The details are in the log."
             },
+        ),
+        Some(CycleAbort::TokenRejected) => announced(
+            Notice::Error,
+            html! {
+                "Sync stopped: GitHub rejected the token. It may have expired or been revoked."
+            },
+        ),
+        Some(CycleAbort::Unreachable) => announced(
+            Notice::Error,
+            html! { "Sync stopped: GitHub could not be reached. The next sync tries again." },
         ),
         None if attempted == 0 && skipped == 0 => announced(
             Notice::Info,
@@ -1311,6 +1322,23 @@ mod tests {
             early.contains("GitHub rate limit reached — nothing synced. Resumes <time"),
             "{early}"
         );
+    }
+
+    /// A dead token and a dead network look alike from the numbers, and only
+    /// one of them is fixed by waiting.
+    #[test]
+    fn a_rejected_token_and_an_unreachable_github_each_say_so() {
+        let rejected = done(2, 0, 0, 6, Some(CycleAbort::TokenRejected));
+        assert!(rejected.contains("GitHub rejected the token"), "{rejected}");
+        assert!(rejected.contains("wp-notice-error"), "{rejected}");
+
+        let unreachable = done(0, 0, 0, 6, Some(CycleAbort::Unreachable));
+        assert!(
+            unreachable.contains("GitHub could not be reached"),
+            "{unreachable}"
+        );
+        assert!(unreachable.contains("wp-notice-error"), "{unreachable}");
+        assert!(!unreachable.contains("Nothing to sync"), "{unreachable}");
     }
 
     /// `Failed` carries no detail, so the panel can only print the category.

@@ -19,7 +19,7 @@ use watchpost::config::{Config, TokenSource};
 use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
-use watchpost::types::GhRepo;
+use watchpost::types::{GhRepo, PopularKind};
 
 const REPO_A: &str = "octo/aaa";
 const REPO_B: &str = "octo/bbb";
@@ -61,7 +61,7 @@ fn state_for(server: &MockServer) -> Arc<AppState> {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base.clone(),
+        github_page_base: Some(base.clone()),
         timezone: Tz::UTC,
     };
     Arc::new(AppState::new(
@@ -84,7 +84,7 @@ fn state_without_a_token() -> Arc<AppState> {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base,
+        github_page_base: Some(base),
         timezone: Tz::UTC,
     };
     Arc::new(AppState::new(
@@ -629,6 +629,25 @@ async fn a_failed_discovery_write_lands_no_repos() {
     );
 }
 
+/// Every day-keyed number stored for `repo_id`, printed for comparison.
+async fn stored_values(state: &AppState, repo_id: i64) -> String {
+    state
+        .db
+        .call(move |c| {
+            Ok(format!(
+                "{:#?}",
+                (
+                    queries::export_stats(c, repo_id)?,
+                    queries::export_popular(c, repo_id, PopularKind::Referrers)?,
+                    queries::export_popular(c, repo_id, PopularKind::Paths)?,
+                    queries::export_release_assets(c, repo_id)?,
+                )
+            ))
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn run_cycle_twice_identical_rowcounts() {
     let server = MockServer::start().await;
@@ -652,6 +671,7 @@ async fn run_cycle_twice_identical_rowcounts() {
         count(&state, "repo_popular_paths").await,
         count(&state, "release_assets").await,
     );
+    let values_one = stored_values(&state, ID_A).await;
 
     run_cycle(state.clone()).await;
     let after_two = (
@@ -664,6 +684,13 @@ async fn run_cycle_twice_identical_rowcounts() {
 
     assert_eq!(after_one, after_two, "second cycle must not duplicate rows");
     assert!(after_one.4 > 0, "first cycle must have written something");
+    // An upsert that added to the day instead of rewriting it would keep the
+    // row counts above and double every number.
+    assert_eq!(
+        values_one,
+        stored_values(&state, ID_A).await,
+        "second cycle must not change what the day holds"
+    );
 }
 
 #[tokio::test]
@@ -809,6 +836,41 @@ async fn rediscovered_repo_is_unhidden() {
     assert_eq!(stars_on(&state, ID_B, &today()).await, Some(10));
 }
 
+/// A deleted repo nobody tracks used to stay in the picker for good, because
+/// only the tracked ones were compared with the listing.
+#[tokio::test]
+async fn an_untracked_repo_leaves_the_picker_with_its_listing_and_returns_with_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([repo_json(ID_A, REPO_A)])))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_discovery(
+        &server,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    mount_full_repo(&server, ID_A, REPO_A).await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    let untracked = gh_repo(ID_B, REPO_B);
+    state
+        .db
+        .call(move |c| queries::upsert_repo(c, &untracked))
+        .await
+        .unwrap();
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A, ID_B]);
+
+    run_cycle(state.clone()).await;
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A]);
+
+    run_cycle(state.clone()).await;
+    assert_eq!(known_repo_ids(&state).await, vec![ID_A, ID_B]);
+    assert_eq!(repo_field::<i64>(&state, ID_B, "tracked").await, 0);
+}
+
 #[tokio::test]
 async fn empty_discovery_never_hides() {
     let server = MockServer::start().await;
@@ -886,6 +948,16 @@ async fn a_sync_that_finds_another_repo_at_the_name_writes_nothing() {
         .mount(&server)
         .await;
     mount_full_repo(&server, ID_B, REPO_A).await;
+    // The star backfill goes by name as well, later in the same cycle.
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}/stargazers")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"starred_at": "2026-01-01T10:00:00Z"}])),
+        )
+        .expect(0)
+        .mount(&server)
+        .await;
 
     let state = state_for(&server);
     seed_tracked(&state, ID_A, REPO_A).await;
@@ -899,6 +971,8 @@ async fn a_sync_that_finds_another_repo_at_the_name_writes_nothing() {
     assert_eq!(count(&state, "repos").await, 1);
     let error: String = repo_field(&state, ID_A, "last_error").await;
     assert!(error.contains("another repository"), "{error}");
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+    server.verify().await;
 }
 
 #[tokio::test]
@@ -929,6 +1003,161 @@ async fn gate_blocked_skips_cycle() {
     assert_eq!(report.repos_ok, 0);
     assert_eq!(report.repos_failed, 0);
     server.verify().await;
+}
+
+/// `(error_streak, backoff_until, last_error)`: what a failure left on a repo.
+async fn bookkeeping(state: &AppState, id: i64) -> (i64, Option<String>, Option<String>) {
+    (
+        repo_field(state, id, "error_streak").await,
+        repo_field(state, id, "backoff_until").await,
+        repo_field(state, id, "last_error").await,
+    )
+}
+
+/// An expired token used to walk every repo's backoff up to a day, and pasting
+/// a new one did not bring them back: Sync now skipped them all.
+#[tokio::test]
+async fn a_rejected_token_stops_the_cycle_and_a_new_one_syncs_at_once() {
+    let server = MockServer::start().await;
+    mount_discovery(
+        &server,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    // The token dies between the listing and the first repo.
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_A}")))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{REPO_B}")))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_tracked(&state, ID_B, REPO_B).await;
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!(report.aborted, Some(CycleAbort::TokenRejected));
+    assert_eq!((report.repos_failed, report.repos_tracked), (0, 2));
+    assert_eq!(state.gate.blocked_until(), None, "only a limit closes it");
+    // Both repos say why they are behind, and neither is made to wait for it.
+    for id in [ID_A, ID_B] {
+        let (streak, backoff, error) = bookkeeping(&state, id).await;
+        assert_eq!((streak, backoff), (0, None));
+        let error = error.expect("the failed-sync line reads last_error");
+        assert!(error.contains("rejected the token"), "{error}");
+    }
+    server.verify().await;
+
+    let fresh = MockServer::start().await;
+    mount_discovery(
+        &fresh,
+        vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+    )
+    .await;
+    mount_full_repo(&fresh, ID_A, REPO_A).await;
+    mount_full_repo(&fresh, ID_B, REPO_B).await;
+    let gh = GhClient::new("t2", fresh.uri().parse().unwrap()).unwrap();
+    state.install_token(gh, "t2", TokenSource::Database);
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!((report.repos_ok, report.repos_skipped), (2, 0));
+    assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None));
+}
+
+#[tokio::test]
+async fn a_token_rejected_at_discovery_costs_no_repo_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_tracked(&state, ID_B, REPO_B).await;
+    // B is already waiting out a failure of its own, and keeps saying so.
+    let until = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    state
+        .db
+        .call(move |c| queries::record_sync_err(c, ID_B, "its own failure", Some(&until)))
+        .await
+        .unwrap();
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!(report.aborted, Some(CycleAbort::TokenRejected));
+    assert_eq!(report.repos_tracked, 2);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (streak, backoff, error) = bookkeeping(&state, ID_A).await;
+    assert_eq!((streak, backoff), (0, None));
+    assert!(error.unwrap().contains("rejected the token"));
+    let (_, _, error) = bookkeeping(&state, ID_B).await;
+    assert_eq!(error.as_deref(), Some("its own failure"));
+}
+
+/// An outage is over when the network is back, not hours later when each repo's
+/// backoff runs out.
+#[tokio::test]
+async fn an_unreachable_github_stops_the_cycle_without_backing_off_a_repo() {
+    let base: Url = "http://127.0.0.1:1/".parse().unwrap();
+    let state = state_without_a_token();
+    state.install_token(
+        GhClient::new("t", base).unwrap(),
+        "t",
+        TokenSource::Database,
+    );
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_tracked(&state, ID_B, REPO_B).await;
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!(report.aborted, Some(CycleAbort::Unreachable));
+    assert_eq!((report.repos_failed, report.repos_tracked), (0, 2));
+    for id in [ID_A, ID_B] {
+        let (streak, backoff, error) = bookkeeping(&state, id).await;
+        assert_eq!((streak, backoff), (0, None));
+        assert_eq!(error.as_deref(), Some("Could not reach GitHub."));
+    }
+}
+
+/// The budget is the token's, so a limit met while listing repos stops the
+/// cycle exactly as one met while syncing them does.
+#[tokio::test]
+async fn a_rate_limit_at_discovery_closes_the_gate_and_stops_the_cycle() {
+    let server = MockServer::start().await;
+    let reset = Utc::now().timestamp() + 3600;
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("x-ratelimit-remaining", "0")
+                .insert_header("x-ratelimit-reset", reset.to_string().as_str()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+
+    let report = run_cycle(state.clone()).await;
+
+    let until = chrono::DateTime::from_timestamp(reset, 0).unwrap();
+    assert_eq!(report.aborted, Some(CycleAbort::RateLimited { until }));
+    assert_eq!(state.gate.blocked_until(), Some(until));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    // A limit is nobody's failure and passes by itself: nothing to note.
+    assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None));
 }
 
 /// The sync panel reads the cycle's outcome from `SyncStatus`, so a rate limit
@@ -1144,6 +1373,7 @@ async fn backfill_422_cap_marks_synced() {
                     ),
                 ),
         )
+        .expect(1)
         .mount(&server)
         .await;
     // GitHub's 40k-star pagination cap.
@@ -1151,6 +1381,7 @@ async fn backfill_422_cap_marks_synced() {
         .and(path(format!("/repos/{REPO_A}/stargazers")))
         .and(query_param("page", "2"))
         .respond_with(ResponseTemplate::new(422).set_body_string("pagination limit"))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -1166,9 +1397,59 @@ async fn backfill_422_cap_marks_synced() {
     );
     assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, Some(1));
 
-    // Second pass must not re-attempt it at all.
+    // Second pass must not re-attempt it at all: each page was asked for once.
     backfill_stars_with_budget(&state, 100).await.unwrap();
-    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 1);
+    server.verify().await;
+}
+
+/// The syncs are done by the time the backfill runs, so its failures are easy
+/// to swallow. A limit or a dead token met there still stops the cycle and is
+/// reported, before the next repo's request.
+#[tokio::test]
+async fn a_failure_every_repo_shares_stops_the_star_backfill() {
+    let reset = Utc::now().timestamp() + 3600;
+    let until = chrono::DateTime::from_timestamp(reset, 0).unwrap();
+    let limited = ResponseTemplate::new(403)
+        .insert_header("x-ratelimit-remaining", "0")
+        .insert_header("x-ratelimit-reset", reset.to_string().as_str());
+    for (answer, abort, gate) in [
+        (limited, CycleAbort::RateLimited { until }, Some(until)),
+        (ResponseTemplate::new(401), CycleAbort::TokenRejected, None),
+    ] {
+        let server = MockServer::start().await;
+        mount_discovery(
+            &server,
+            vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)],
+        )
+        .await;
+        mount_full_repo(&server, ID_A, REPO_A).await;
+        mount_full_repo(&server, ID_B, REPO_B).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO_A}/stargazers")))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO_B}/stargazers")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let state = state_for(&server);
+        seed_tracked(&state, ID_A, REPO_A).await;
+        seed_tracked(&state, ID_B, REPO_B).await;
+
+        let report = run_cycle(state.clone()).await;
+
+        assert_eq!(report.aborted, Some(abort));
+        assert_eq!(report.repos_ok, 2);
+        assert_eq!(state.gate.blocked_until(), gate);
+        assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+        // Both syncs succeeded, and a failed backfill does not take that back.
+        assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None));
+        server.verify().await;
+    }
 }
 
 // ---------------------------------------------------------------------------

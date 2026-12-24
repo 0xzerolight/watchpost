@@ -28,7 +28,9 @@ use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
 use watchpost::routes::router;
 use watchpost::state::AppState;
-use watchpost::types::{AssetSnapshot, GhRepo, NewEvent, StatSnapshot, TrafficDay, TrafficKind};
+use watchpost::types::{
+    AssetSnapshot, GhRepo, NewEvent, PopularDay, StatSnapshot, TrafficDay, TrafficKind,
+};
 
 const REPO_A: &str = "octo/aaa";
 const ID_A: i64 = 1;
@@ -54,7 +56,7 @@ fn harness() -> Harness {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base.clone(),
+        github_page_base: Some(base.clone()),
         timezone: Tz::UTC,
     };
     let state = Arc::new(AppState::new(
@@ -213,39 +215,32 @@ impl Harness {
             .unwrap();
     }
 
-    /// Referrer rows are written with their deltas already set: `popular_items`
-    /// sums `count_delta`, and going through `update_deltas_recent` would make
-    /// the expected totals depend on its window rather than on this seed.
-    async fn seed_referrer(&self, id: i64, date: String, name: &str, delta: i64, uniques: i64) {
-        let name = name.to_owned();
+    /// `count` is what GitHub reports: the views of the 14 days up to `date`,
+    /// not that day's own.
+    async fn seed_referrer(&self, id: i64, date: String, name: &str, count: i64, uniques: i64) {
+        let row = PopularDay {
+            name: name.to_owned(),
+            title: None,
+            count,
+            uniques,
+        };
         self.state
             .db
-            .call(move |c| {
-                c.execute(
-                    "INSERT INTO repo_referrers
-                       (repo_id, date, referrer, count, uniques, count_delta, uniques_delta)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)",
-                    rusqlite::params![id, date, name, delta, uniques],
-                )?;
-                Ok(())
-            })
+            .call(move |c| queries::upsert_referrers(c, id, &date, &[row]))
             .await
             .unwrap();
     }
 
-    async fn seed_path(&self, id: i64, date: String, path: &str, title: &str, delta: i64) {
-        let (path, title) = (path.to_owned(), title.to_owned());
+    async fn seed_path(&self, id: i64, date: String, path: &str, title: &str, count: i64) {
+        let row = PopularDay {
+            name: path.to_owned(),
+            title: Some(title.to_owned()),
+            count,
+            uniques: 2,
+        };
         self.state
             .db
-            .call(move |c| {
-                c.execute(
-                    "INSERT INTO repo_popular_paths
-                       (repo_id, date, path, title, count, uniques, count_delta, uniques_delta)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 2, ?5, 2)",
-                    rusqlite::params![id, date, path, title, delta],
-                )?;
-                Ok(())
-            })
+            .call(move |c| queries::upsert_paths(c, id, &date, &[row]))
             .await
             .unwrap();
     }
@@ -509,6 +504,41 @@ async fn a_new_release_moves_the_growth_badge_by_its_first_days_downloads() {
     let body = body_string(h.get("/repos/1?days=7").await).await;
     assert!(
         body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+16</span>"#),
+        "{body}"
+    );
+}
+
+/// A repo's very first release: there is no earlier reading for the badge to
+/// measure from, and the feed counts the whole first day, so the badge must.
+#[tokio::test]
+async fn a_repos_first_release_shows_its_first_days_downloads_as_growth() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let uploaded = Some(format!("{}T09:00:00Z", days_ago(1)));
+    h.seed_uploaded_asset(ID_A, days_ago(1), "v1.0.0", "app.bin", 500, uploaded)
+        .await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    assert!(
+        body.contains(r#"<span data-period-value="7" class="wp-delta wp-delta-up">+500</span>"#),
+        "{body}"
+    );
+}
+
+/// Nobody read the releases during the week, so how many downloads it gained
+/// is unknown. The month that does hold readings still has its figure.
+#[tokio::test]
+async fn a_window_with_no_release_reading_claims_no_download_growth() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    h.seed_asset(ID_A, days_ago(20), "v1", "app.bin", 10).await;
+    h.seed_asset(ID_A, days_ago(12), "v1", "app.bin", 14).await;
+
+    let body = body_string(h.get("/repos/1?days=7").await).await;
+    assert!(
+        body.contains(
+            r#"<span data-period-value="7" class="wp-delta wp-muted">—</span><span data-period-value="30" hidden class="wp-delta wp-delta-up">+4</span>"#
+        ),
         "{body}"
     );
 }

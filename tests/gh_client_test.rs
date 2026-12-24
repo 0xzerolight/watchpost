@@ -115,7 +115,7 @@ async fn stargazers_sends_star_accept_header() {
         .await;
 
     let gh = client_for(&server);
-    let (stars, more) = gh.stargazer_pages("octo/repo", 1, 1).await.unwrap();
+    let (stars, more) = gh.stargazer_page("octo/repo", 1).await.unwrap();
     assert_eq!(stars.len(), 1);
     assert!(!more);
 
@@ -175,7 +175,7 @@ async fn client_error_is_not_retried() {
         .await;
 
     let gh = client_for(&server);
-    let err = gh.stargazer_pages("octo/capped", 1, 1).await.unwrap_err();
+    let err = gh.stargazer_page("octo/capped", 1).await.unwrap_err();
     assert!(
         matches!(err, GhError::Status { status: 422, .. }),
         "got {err:?}"
@@ -222,4 +222,26 @@ async fn secondary_limit_retried_once_then_typed() {
     );
 
     server2.verify().await;
+}
+
+/// GitHub asks not to be contacted again until the time has passed, so a limit
+/// too long to wait out in the request is reported at once and never retried.
+#[tokio::test]
+async fn a_long_secondary_limit_is_returned_without_a_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/repos/octo/limited"))
+        .respond_with(ResponseTemplate::new(403).insert_header("retry-after", "300"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client_for(&server).repo("octo/limited").await.unwrap_err();
+
+    let wait = std::time::Duration::from_secs(300);
+    assert!(
+        matches!(err, GhError::SecondaryLimited { retry_after } if retry_after == wait),
+        "got {err:?}"
+    );
+    server.verify().await;
 }

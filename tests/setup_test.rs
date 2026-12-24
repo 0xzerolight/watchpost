@@ -17,7 +17,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::json;
 use tower::ServiceExt;
 use url::Url;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use chrono_tz::Tz;
@@ -48,7 +48,7 @@ fn config_for(base: Url) -> Config {
         port: 8080,
         log_level: "info".into(),
         github_api_base: base.clone(),
-        github_page_base: base,
+        github_page_base: Some(base),
         timezone: Tz::UTC,
     }
 }
@@ -347,6 +347,36 @@ async fn a_token_with_no_permissions_is_still_accepted() {
     assert_eq!(h.stored_token().await.as_deref(), Some("ghp_scopeless"));
 }
 
+/// A GitHub Enterprise Server with rate limiting off answers `/rate_limit`
+/// with a 404 for every token, so there `/user` tells a good one from a bad
+/// one. A 404 from both is a wrong API base, which must not pass.
+#[tokio::test]
+async fn without_rate_limiting_the_user_endpoint_decides() {
+    for (status, accepted) in [(200, true), (401, false), (404, false)] {
+        let server =
+            mock_rate_limit(404, json!({"message": "Rate limiting is not enabled."})).await;
+        Mock::given(method("GET"))
+            .and(path("/user"))
+            .and(header("authorization", "Bearer ghp_ghes1234"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"login": "octo"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let h = unconfigured(server.uri().parse().unwrap());
+
+        let resp = h.post_form("/setup", "token=ghp_ghes1234").await;
+
+        assert_eq!(
+            resp.headers().contains_key("hx-redirect"),
+            accepted,
+            "{status}"
+        );
+        assert_eq!(h.state.gh().is_some(), accepted, "{status}");
+        assert_eq!(h.stored_token().await.is_some(), accepted, "{status}");
+        server.verify().await;
+    }
+}
+
 #[tokio::test]
 async fn a_blank_token_never_reaches_github() {
     // Nothing is listening on this port, so a request would be an error rather
@@ -368,6 +398,25 @@ async fn surrounding_whitespace_is_trimmed_off_a_pasted_token() {
     h.post_form("/setup", "token=%20ghp_padded1234%0A").await;
 
     assert_eq!(h.stored_token().await.as_deref(), Some("ghp_padded1234"));
+}
+
+/// SECURITY.md promises that `WATCHPOST_GITHUB_TOKEN` closes the browser path.
+/// The page is a redirect on such an install, but the endpoint still answers.
+#[tokio::test]
+async fn an_environment_token_cannot_be_replaced_from_the_wizard() {
+    // Nothing is listening behind this harness, so the named refusal below also
+    // proves that no token was sent anywhere to be checked.
+    let h = configured();
+
+    let resp = h.post_form("/setup", "token=ghp_intruder").await;
+
+    assert!(resp.headers().get("hx-redirect").is_none());
+    let body = body_string(resp).await;
+    assert!(body.contains("WATCHPOST_GITHUB_TOKEN"), "{body}");
+    let slot = h.state.gh_slot();
+    assert_eq!(slot.source, TokenSource::Env);
+    assert_eq!(slot.hint.as_deref(), Some("0000"));
+    assert_eq!(h.stored_token().await, None);
 }
 
 /// The gate must not become a hole: `/setup` is reachable without a token, so
