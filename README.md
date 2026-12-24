@@ -141,7 +141,7 @@ All settings are environment variables, read from `.env` by compose; run `docker
 | `WATCHPOST_HOST` | `127.0.0.1` | Bind address. The image sets `0.0.0.0` |
 | `WATCHPOST_PORT` | `8080` | Bind port |
 | `WATCHPOST_LOG` | `info` | `tracing` filter, e.g. `watchpost=debug` |
-| `WATCHPOST_GITHUB_API_BASE` | `https://api.github.com` | Override for GitHub Enterprise. Must be `http`/`https`; a missing trailing slash is added |
+| `WATCHPOST_GITHUB_API_BASE` | `https://api.github.com` | Override for GitHub Enterprise, where container pull counts are off. Must be `http`/`https`; a missing trailing slash is added |
 | `WATCHPOST_TZ` | `UTC` | IANA zone name (e.g. `Europe/Madrid`) the UI displays times in. An unknown name is a startup error, not a silent fall back to UTC |
 
 Three more are read by compose rather than by the binary: `WATCHPOST_VERSION` (the image tag without the `v`, default `latest`; written by the installer when `WATCHPOST_REF` is a release), `WATCHPOST_HOST_PORT` (the published host port) and `PUID`/`PGID` (the host uid/gid the container drops to, default 1000).
