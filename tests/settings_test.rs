@@ -1325,7 +1325,7 @@ async fn a_rejected_interval_is_not_written() {
 
     for (raw, expected) in [
         ("interval=2m", "The shortest interval is 5m."),
-        ("interval=30d", "The longest interval is 14d"),
+        ("interval=14d", "The longest interval is 13d"),
         ("interval=banana", "is not a duration"),
     ] {
         let body = body_string(h.post_form("/settings/schedule", raw, &token).await).await;

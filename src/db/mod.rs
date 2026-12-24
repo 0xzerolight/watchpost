@@ -4,7 +4,7 @@ pub mod queries;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::errors::DbError;
 use crate::state::lock_recover;
@@ -144,7 +144,11 @@ pub fn backup_before_migrate(
     };
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let backup_path = dir.join(format!("{BACKUP_PREFIX}{from_v}.{ts}{BACKUP_SUFFIX}"));
-    create_private(&backup_path).map_err(|e| DbError::Backup(e.to_string()))?;
+    create_private(
+        &backup_path,
+        std::fs::OpenOptions::new().create(true).truncate(true),
+    )
+    .map_err(|e| DbError::Backup(e.to_string()))?;
     if let Err(e) = conn.backup(
         rusqlite::MAIN_DB,
         &backup_path,
@@ -159,13 +163,42 @@ pub fn backup_before_migrate(
     Ok(Some(backup_path))
 }
 
-/// Create `path` empty, readable and writable only by its owner where the
-/// platform has modes.
-fn create_private(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+/// `watchpost --backup`: copy the database at `db_path` to the new file
+/// `target`, consistently even while another process is writing to it.
+///
+/// The database is opened as it is, not through [`Db::open`], which would
+/// migrate it under the older build that may be serving it. The copy keeps the
+/// schema version it was taken at, older or newer than this build's: pages are
+/// copied without reading them, and a backup refused over its version would be
+/// refused just when an upgrade has gone wrong. Opening the copy as the
+/// database is what migrates or refuses it.
+///
+/// `target` must not exist: a scheduled command that overwrote it would
+/// replace a good copy with one of a database lost since. It is created with
+/// mode 0600 and deleted again if the copy fails, both for the reasons
+/// [`backup_before_migrate`] gives.
+pub fn backup_to(db_path: &Path, target: &Path) -> Result<(), DbError> {
+    // Without SQLITE_OPEN_CREATE, which would turn a mistyped path into an
+    // empty database and a backup of nothing.
+    let flags = OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE;
+    let conn = Connection::open_with_flags(db_path, flags)
+        .map_err(|e| DbError::Backup(format!("cannot open {}: {e}", db_path.display())))?;
+    create_private(target, std::fs::OpenOptions::new().create_new(true))
+        .map_err(|e| DbError::Backup(format!("cannot create {}: {e}", target.display())))?;
+    if let Err(e) = conn.backup(rusqlite::MAIN_DB, target, rusqlite::backup::NO_PROGRESS) {
+        // The backup's own error is the one to report, not the clean-up's.
+        let _ = std::fs::remove_file(target);
+        return Err(DbError::Backup(e.to_string()));
+    }
+    Ok(())
+}
+
+/// Open `path` for writing the way `options` says to create it, readable and
+/// writable only by its owner where the platform has modes.
+fn create_private(path: &Path, options: &mut std::fs::OpenOptions) -> std::io::Result<()> {
+    options.write(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options.open(path).map(|_| ())
 }
 
@@ -427,6 +460,117 @@ mod tests {
             .filter(|n| n.starts_with(BACKUP_PREFIX) && n.ends_with(BACKUP_SUFFIX))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Taken while the app has the database open and its newest rows are still
+    /// in the WAL, which is where copying the file would lose them.
+    #[tokio::test]
+    async fn a_backup_of_an_open_database_holds_its_newest_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watchpost.db");
+        let out = tempfile::tempdir().unwrap();
+        let copy = out.path().join("copy.db");
+        let db = Db::open(&path).unwrap();
+        db.call(|c| {
+            c.execute("INSERT INTO repos (id, name) VALUES (1, 'o/r')", [])
+                .map_err(DbError::from)
+        })
+        .await
+        .unwrap();
+        assert!(std::fs::metadata(dir.path().join("watchpost.db-wal")).is_ok_and(|m| m.len() > 0));
+
+        backup_to(&path, &copy).unwrap();
+
+        // One file, complete without a sidecar beside it.
+        assert_eq!(file_names(out.path()), ["copy.db"]);
+        #[cfg(unix)]
+        assert_eq!(mode(&copy), 0o600);
+        // It opens as the app's database, which is what restoring it means.
+        let restored = Db::open(&copy).unwrap();
+        let name: String = restored
+            .call(|c| {
+                c.query_row("SELECT name FROM repos WHERE id = 1", [], |r| r.get(0))
+                    .map_err(DbError::from)
+            })
+            .await
+            .unwrap();
+        assert_eq!(name, "o/r");
+    }
+
+    #[test]
+    fn a_backup_never_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watchpost.db");
+        let copy = dir.path().join("copy.db");
+        Db::open(&path).unwrap();
+        std::fs::write(&copy, b"an earlier backup").unwrap();
+
+        // The database itself is the worst file to be given as the target.
+        for target in [&copy, &path] {
+            let before = std::fs::read(target).unwrap();
+            let err = backup_to(&path, target).unwrap_err();
+            assert!(matches!(err, DbError::Backup(_)), "{err}");
+            assert_eq!(std::fs::read(target).unwrap(), before);
+        }
+    }
+
+    /// Neither the database nor its copy is migrated: the build serving it may
+    /// be the older one, and a newer schema is copied without being understood.
+    #[test]
+    fn a_backup_keeps_the_schema_version_it_was_taken_at() {
+        let version = |path: &Path| -> i64 {
+            Connection::open(path)
+                .unwrap()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        for v in [1, 99] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("watchpost.db");
+            let copy = dir.path().join("copy.db");
+            let mut conn = Connection::open(&path).unwrap();
+            apply_pragmas(&conn).unwrap();
+            migrations::run_migrations(&mut conn, &migrations::MIGRATIONS[..1]).unwrap();
+            conn.pragma_update(None, "user_version", v).unwrap();
+            drop(conn);
+
+            backup_to(&path, &copy).unwrap();
+
+            assert_eq!((version(&path), version(&copy)), (v, v));
+            assert_eq!(file_names(dir.path()), ["copy.db", "watchpost.db"]);
+        }
+    }
+
+    /// An empty database made on the spot would read as a successful backup.
+    #[test]
+    fn a_backup_of_a_missing_database_fails_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let err = backup_to(&dir.path().join("typo.db"), &dir.path().join("copy.db")).unwrap_err();
+
+        assert!(err.to_string().contains("typo.db"), "{err}");
+        assert!(file_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_copy_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watchpost.db");
+        std::fs::write(&path, b"not a database, but long enough to be read as one").unwrap();
+
+        let err = backup_to(&path, &dir.path().join("copy.db")).unwrap_err();
+
+        assert!(matches!(err, DbError::Backup(_)), "{err}");
+        assert_eq!(file_names(dir.path()), ["watchpost.db"]);
     }
 
     /// Sorting whole filenames orders `v10` before `v2`, which prunes a

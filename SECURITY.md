@@ -30,6 +30,19 @@ ports:
 Do that only behind a reverse proxy that does the authenticating. Otherwise leave it on the
 loopback and reach it through an SSH tunnel. Do not expose it directly.
 
+### DNS rebinding
+
+**The loopback does not keep out your own browser.** watchpost answers whatever `Host` a request
+names. A malicious page you have open can point its own domain name at `127.0.0.1`, or at
+watchpost's address on your network, and the browser then takes watchpost for part of that site. The
+page can read everything watchpost shows and submit its forms; the CSRF check does not help, because
+it only stops *other* sites. Some browsers and DNS resolvers block this, but do not count on it.
+
+What stops it is a reverse proxy that checks `Host`: it serves watchpost under the one hostname you
+use and refuses every other. The proxy must be the only way in, so do not publish watchpost's own
+port as well. Without a proxy, stay on the loopback: only a browser on the same machine can then be
+used this way, and not every browser on your network.
+
 ## Behind a TLS-terminating proxy
 
 **Forward `X-Forwarded-Proto: https`.** The CSRF cookie is marked `Secure` only when that header
@@ -52,21 +65,35 @@ through SQLite's backup API, so it is consistent even if a write is in flight.
 
 For backups of your own, copying `data/watchpost.db` is not enough. WAL mode means committed data
 can still be sitting in the `watchpost.db-wal` sidecar, so a copy of the main file alone is stale at
-best and torn at worst. Either stop the container first, or let SQLite take the snapshot while it
-runs:
+best and torn at worst. Let watchpost take the copy, which works while it runs:
 
 ```sh
-sqlite3 data/watchpost.db ".backup data/snapshot.db"
+docker compose exec -u "$(id -u)" watchpost watchpost --backup data/snapshot.db
 ```
 
-To restore one, stop the container, delete `data/watchpost.db-wal` and `data/watchpost.db-shm`, copy
-the backup over `data/watchpost.db`, and start the container again. Sidecars left from the newer
-database can corrupt the restored one.
+`-u` makes the file yours rather than root's. The path is inside the container, where only `data/`
+is shared with the host. An existing file is never overwritten, and a failure exits non-zero. Move
+the copy to another disk: one that sits beside the database is lost with it.
 
 A token saved in the browser is stored in plaintext in the database, and so in every backup of it.
 watchpost makes the database, its sidecars and its own backups readable by their owner only; treat a
 copy you take yourself as a credential. Setting `WATCHPOST_GITHUB_TOKEN` instead keeps the token out
 of the database.
+
+### Restoring
+
+Any of these files restores the same way, and replaces everything collected since it was taken:
+
+```sh
+docker compose down
+rm -f data/watchpost.db-wal data/watchpost.db-shm
+cp data/snapshot.db data/watchpost.db
+docker compose up -d
+```
+
+Do not skip the `rm`: sidecars left from the newer database can corrupt the restored one. A copy
+from an older version is upgraded at startup, after a backup of its own. One from a newer version is
+refused, so update watchpost first.
 
 ## Reporting a vulnerability
 

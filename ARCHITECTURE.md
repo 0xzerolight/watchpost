@@ -26,7 +26,7 @@ file, the WAL sidecars beside it, and whatever pre-migration backups it has take
 ## Collection
 
 - The collector runs on whichever schedule resolves first: `WATCHPOST_CRON` (six-field cron, UTC),
-  then the interval saved from the settings page (`5m`–`14d`, swapped into the running scheduler
+  then the interval saved from the settings page (`5m`–`13d`, swapped into the running scheduler
   without a restart), then the default `0 5 * * * *` — hourly at five past. Plus once at startup,
   plus whenever you press **Sync now**.
 - Per tracked repo it calls `repos/{name}`, `/pulls`, `/traffic/views`, `/traffic/clones`,
@@ -81,6 +81,9 @@ The schema is deliberately opinionated about what a missing number means:
   `data/watchpost.v{schema}.{timestamp}.bak`, newest three kept. The upgrade then runs in one
   transaction, so one that fails leaves the database at its old version. A database written by a
   newer build is refused rather than opened.
+- `watchpost --backup <path>` makes the same kind of copy on demand, at the schema version the
+  database has. It migrates neither file, so it is safe beside a server of another version. See
+  [SECURITY.md](SECURITY.md#backups) for restoring one.
 
 ## Reading the numbers
 
