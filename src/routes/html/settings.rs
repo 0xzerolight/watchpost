@@ -643,6 +643,10 @@ fn done_headline(
                 "Sync stopped: GitHub rejected the token. It may have expired or been revoked."
             },
         ),
+        Some(CycleAbort::TokenReplaced) => announced(
+            Notice::Info,
+            html! { "Sync stopped: the token was replaced. The next sync uses the new one." },
+        ),
         Some(CycleAbort::Unreachable) => announced(
             Notice::Error,
             html! { "Sync stopped: GitHub could not be reached. The next sync tries again." },
@@ -1339,6 +1343,16 @@ mod tests {
         );
         assert!(unreachable.contains("wp-notice-error"), "{unreachable}");
         assert!(!unreachable.contains("Nothing to sync"), "{unreachable}");
+    }
+
+    /// The owner has just saved a good token: the old one's end is neither an
+    /// error nor a reason to go and pick repositories.
+    #[test]
+    fn a_cycle_ended_by_a_new_token_is_not_shown_as_a_failure() {
+        let out = done(0, 0, 0, 6, Some(CycleAbort::TokenReplaced));
+        assert!(out.contains("the token was replaced"), "{out}");
+        assert!(out.contains("wp-notice-info"), "{out}");
+        assert!(!out.contains("Nothing to sync"), "{out}");
     }
 
     /// `Failed` carries no detail, so the panel can only print the category.

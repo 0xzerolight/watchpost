@@ -18,6 +18,7 @@ use watchpost::collector::{CycleReport, backfill_stars_with_budget, run_cycle, t
 use watchpost::config::{Config, TokenSource};
 use watchpost::db::{Db, queries};
 use watchpost::gh_client::GhClient;
+use watchpost::routes::setup::apply_token;
 use watchpost::state::{AppState, CycleAbort, SyncStatus};
 use watchpost::types::{GhRepo, PopularKind};
 
@@ -1072,6 +1073,115 @@ async fn a_rejected_token_stops_the_cycle_and_a_new_one_syncs_at_once() {
     assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None));
 }
 
+/// Run a cycle on an old token that is answered `status` at `held`, and save a
+/// new token while that one request is in flight. The old token's server holds
+/// the answer until the save is done, so nothing depends on timing.
+///
+/// Returns the state, the cycle's report, and the server the new token talks
+/// to, on which both repos sync.
+async fn save_a_token_during(
+    held: String,
+    status: u16,
+) -> (Arc<AppState>, CycleReport, MockServer) {
+    let repos = || vec![repo_json(ID_A, REPO_A), repo_json(ID_B, REPO_B)];
+    let old = MockServer::start().await;
+    let (reached, mut in_flight) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    // Mounted first, so it wins over the good answers below.
+    Mock::given(method("GET"))
+        .and(path(held))
+        .respond_with(move |_: &wiremock::Request| {
+            let _ = reached.send(());
+            let _ = released.lock().unwrap().recv();
+            ResponseTemplate::new(status)
+        })
+        .mount(&old)
+        .await;
+    mount_discovery(&old, repos()).await;
+
+    let fresh = MockServer::start().await;
+    let core = json!({"limit": 5000, "remaining": 4999, "reset": 0});
+    mount_json(
+        &fresh,
+        "/rate_limit".into(),
+        json!({"resources": {"core": core}}),
+    )
+    .await;
+    mount_discovery(&fresh, repos()).await;
+    for server in [&old, &fresh] {
+        mount_full_repo(server, ID_B, REPO_B).await;
+    }
+    mount_full_repo(&fresh, ID_A, REPO_A).await;
+
+    let state = state_for(&fresh);
+    let gh = GhClient::new("old", old.uri().parse().unwrap()).unwrap();
+    state.install_token(gh, "old", TokenSource::Database);
+    for (id, name) in [(ID_A, REPO_A), (ID_B, REPO_B)] {
+        seed_tracked(&state, id, name).await;
+        state
+            .db
+            .call(move |c| queries::record_sync_err(c, id, "an earlier failure", None))
+            .await
+            .unwrap();
+    }
+
+    let cycle = tokio::spawn(run_cycle(Arc::clone(&state)));
+    in_flight.recv().await.unwrap();
+    apply_token(&state, "new").await.unwrap();
+    release.send(()).unwrap();
+    drop(release);
+    (state, cycle.await.unwrap(), fresh)
+}
+
+/// Saving a token ends every backoff. The cycle already running on the old one
+/// used to put them straight back, or to report the new token as rejected.
+#[tokio::test]
+async fn a_token_saved_mid_cycle_is_not_charged_with_the_old_ones_failures() {
+    for (held, status) in [
+        // No access to the repo: this used to be a backoff.
+        (format!("/repos/{REPO_A}"), 404),
+        // The old token was revoked: this used to be "rejected the token".
+        (format!("/repos/{REPO_A}"), 401),
+        ("/user/repos".to_owned(), 401),
+    ] {
+        let case = format!("{status} at {held}");
+        let (state, report, _fresh) = save_a_token_during(held, status).await;
+
+        assert_eq!(report.aborted, Some(CycleAbort::TokenReplaced), "{case}");
+        assert_eq!((report.repos_ok, report.repos_failed), (0, 0), "{case}");
+        for id in [ID_A, ID_B] {
+            assert_eq!(
+                bookkeeping(&state, id).await,
+                (0, None, Some("an earlier failure".to_owned())),
+                "{case}"
+            );
+        }
+        let status = watchpost::state::lock_recover(&state.sync).clone();
+        assert!(
+            matches!(&status, SyncStatus::Done { failed, .. } if failed.is_empty()),
+            "{case}: {status:?}"
+        );
+
+        let report = run_cycle(state.clone()).await;
+
+        assert_eq!((report.repos_ok, report.repos_skipped), (2, 0), "{case}");
+        assert_eq!(bookkeeping(&state, ID_A).await, (0, None, None), "{case}");
+    }
+}
+
+/// By the backfill the syncs are done, so the old token's end takes nothing away
+/// from the cycle.
+#[tokio::test]
+async fn a_token_saved_during_the_star_backfill_is_not_reported_as_rejected() {
+    let (state, report, _fresh) =
+        save_a_token_during(format!("/repos/{REPO_B}/stargazers"), 401).await;
+
+    assert_eq!(report.aborted, None);
+    assert_eq!(bookkeeping(&state, ID_B).await, (0, None, None));
+    assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 0);
+}
+
 #[tokio::test]
 async fn a_token_rejected_at_discovery_costs_no_repo_request() {
     let server = MockServer::start().await;
@@ -1297,7 +1407,7 @@ async fn backfill_continues_past_failing_repo() {
     seed_tracked(&state, ID_A, REPO_A).await;
     seed_tracked(&state, ID_B, REPO_B).await;
 
-    backfill_stars_with_budget(&state, 100).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
 
     assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
     assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
@@ -1343,7 +1453,7 @@ async fn backfill_partial_pages_not_marked_synced() {
     seed_tracked(&state, ID_A, REPO_A).await;
 
     // Budget of one page — page 2 is out of reach this cycle.
-    backfill_stars_with_budget(&state, 1).await.unwrap();
+    backfill_stars_with_budget(&state, 1, &[]).await.unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1388,7 +1498,7 @@ async fn backfill_422_cap_marks_synced() {
     let state = state_for(&server);
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    backfill_stars_with_budget(&state, 100).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
 
     assert_eq!(
         repo_field::<i64>(&state, ID_A, "stars_synced").await,
@@ -1398,8 +1508,53 @@ async fn backfill_422_cap_marks_synced() {
     assert_eq!(stars_on(&state, ID_A, "2026-01-01").await, Some(1));
 
     // Second pass must not re-attempt it at all: each page was asked for once.
-    backfill_stars_with_budget(&state, 100).await.unwrap();
+    backfill_stars_with_budget(&state, 100, &[]).await.unwrap();
     server.verify().await;
+}
+
+/// A skipped repo's backoff can end while the cycle syncs the others. Its name
+/// may belong to another repo by then, and no sync in this cycle has checked,
+/// so the backfill must not take the stars it finds there for good.
+#[tokio::test]
+async fn a_repo_whose_backoff_ends_mid_cycle_is_not_backfilled_unchecked() {
+    let server = MockServer::start().await;
+    // Discovery is down, so nothing has moved A off the name it lost.
+    Mock::given(method("GET"))
+        .and(path("/user/repos"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    mount_full_repo(&server, ID_C, REPO_A).await;
+    mount_stargazers(&server, REPO_A, &["2020-01-01T10:00:00Z"]).await;
+    mount_full_repo(&server, ID_B, REPO_B).await;
+    mount_stargazers(&server, REPO_B, &["2026-01-01T10:00:00Z"]).await;
+    let state = state_for(&server);
+    seed_tracked(&state, ID_A, REPO_A).await;
+    seed_tracked(&state, ID_B, REPO_B).await;
+    let until = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    // The trigger stands in for the clock: A's backoff is over the moment B's
+    // sync is recorded, with no sleep to race against.
+    let expire = format!(
+        "CREATE TRIGGER expire_a AFTER UPDATE OF last_synced_at ON repos WHEN NEW.id = {ID_B}
+         BEGIN UPDATE repos SET backoff_until = '2020-01-01T00:00:00+00:00' WHERE id = {ID_A}; END"
+    );
+    state
+        .db
+        .call(move |c| {
+            queries::record_sync_err(c, ID_A, "name reused", Some(&until))?;
+            c.execute_batch(&expire).map_err(Into::into)
+        })
+        .await
+        .unwrap();
+
+    let report = run_cycle(state.clone()).await;
+
+    assert_eq!((report.repos_ok, report.repos_skipped), (1, 1));
+    let backoff: String = repo_field(&state, ID_A, "backoff_until").await;
+    assert!(backoff.starts_with("2020"), "over by the time of backfill");
+    assert_eq!(repo_field::<i64>(&state, ID_A, "stars_synced").await, 0);
+    assert_eq!(stars_on(&state, ID_A, "2020-01-01").await, None);
+    assert_eq!(repo_field::<i64>(&state, ID_B, "stars_synced").await, 1);
 }
 
 /// The syncs are done by the time the backfill runs, so its failures are easy
@@ -1515,7 +1670,7 @@ async fn the_star_backfill_without_a_token_is_a_no_op() {
     let state = state_without_a_token();
     seed_tracked(&state, ID_A, REPO_A).await;
 
-    assert!(backfill_stars_with_budget(&state, 10).await.is_ok());
+    assert!(backfill_stars_with_budget(&state, 10, &[]).await.is_ok());
 }
 
 // ---- GHCR container pulls ---------------------------------------------------

@@ -115,15 +115,21 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
     if let Err(e) = &discovery
         && let Some(abort) = cycle_abort(e)
     {
-        stop_cycle(&state, &mut report, e, abort, &tracked).await;
+        if token_replaced(&state, &gh, e) {
+            report.aborted = Some(CycleAbort::TokenReplaced);
+        } else {
+            stop_cycle(&state, &mut report, e, abort, &tracked).await;
+        }
         finish(&state, &report, failed);
         return report;
     }
 
+    let mut skipped: Vec<i64> = Vec::new();
     for (i, repo) in tracked.iter().enumerate() {
         if in_backoff(repo) {
             info!(repo = %repo.name, "skipped: in backoff");
             report.repos_skipped += 1;
+            skipped.push(repo.id);
             continue;
         }
         // Read per repo, not once per cycle: a long cycle can cross midnight,
@@ -152,6 +158,12 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
                 failed.push((repo.name.clone(), partial));
             }
             Err(e) => {
+                // Before anything is written: saving the token has just ended
+                // every backoff, and `repo` still holds the streak from before.
+                if token_replaced(&state, &gh, &e) {
+                    report.aborted = Some(CycleAbort::TokenReplaced);
+                    break;
+                }
                 // Not this repo's failure: stop rather than blaming (and
                 // backing off) it and every repo after it. A network error
                 // counts only here, where it means no endpoint could be
@@ -188,7 +200,7 @@ pub async fn run_cycle(state: Arc<AppState>) -> CycleReport {
 
     // Whatever stopped the cycle would fail every backfill request too.
     if report.aborted.is_none()
-        && let Err(e) = backfill_stars(&state).await
+        && let Err(e) = backfill_stars(&state, &skipped).await
     {
         match cycle_abort(&e) {
             // No repo to note it on: this cycle's syncs are already done.
@@ -273,6 +285,20 @@ async fn discover(state: &AppState, gh: &GhClient) -> Result<(), GhError> {
         Err(e) => warn!(error = %e, "discovery write failed"),
     }
     Ok(())
+}
+
+/// Whether a new token was installed since the cycle took `gh`, logging `e` as
+/// the old one's failure if so.
+///
+/// A cycle keeps the client it started with. Once that client is replaced, what
+/// it is refused says nothing about the repos or the token in use now, so its
+/// failure ends the cycle and is charged to neither.
+fn token_replaced(state: &AppState, gh: &Arc<GhClient>, e: &dyn std::fmt::Display) -> bool {
+    let replaced = state.gh().is_some_and(|now| !Arc::ptr_eq(&now, gh));
+    if replaced {
+        warn!(error = %e, "ending cycle: the token was replaced while it ran");
+    }
+    replaced
 }
 
 /// Stop the cycle over a failure every repo would share.
@@ -517,9 +543,10 @@ fn user_message(e: &AppError) -> String {
 }
 
 /// Backfill full star history for repos that have never had it, spending at
-/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them.
-pub async fn backfill_stars(state: &AppState) -> Result<(), GhError> {
-    backfill_stars_with_budget(state, STAR_PAGE_BUDGET).await
+/// most [`STAR_PAGE_BUDGET`] stargazer pages across all of them. `skipped` are
+/// the repos this cycle passed over, which are passed over here too.
+pub async fn backfill_stars(state: &AppState, skipped: &[i64]) -> Result<(), GhError> {
+    backfill_stars_with_budget(state, STAR_PAGE_BUDGET, skipped).await
 }
 
 /// [`backfill_stars`] with an explicit page budget (tests inject a small one).
@@ -529,7 +556,11 @@ pub async fn backfill_stars(state: &AppState) -> Result<(), GhError> {
 /// is logged and the next repo is tried. A repo truncated by the budget is
 /// deliberately *not* marked synced: it restarts from page 1 next cycle, which
 /// is idempotent because the star upsert keeps the larger value per day.
-pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result<(), GhError> {
+pub async fn backfill_stars_with_budget(
+    state: &AppState,
+    budget: u32,
+    skipped: &[i64],
+) -> Result<(), GhError> {
     // Reached directly from the tests as well as from a cycle, so it resolves
     // the client itself rather than taking one: an unconfigured install has
     // nothing to backfill from and nothing to report about it.
@@ -551,11 +582,13 @@ pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result
 
     let mut remaining = budget;
     for repo in repos {
-        // The rows were read after this cycle's syncs, so a repo whose sync has
-        // just failed is in backoff here. That matters most for a name GitHub
-        // has given to another repo ([`GhError::NameReused`]): this call goes by
-        // name too, and `stars_synced` would make the stranger's history final.
-        if in_backoff(&repo) {
+        // Only a repo this cycle has synced. This call goes by name, and only a
+        // sync notices that GitHub has given the name to another repo
+        // ([`GhError::NameReused`]); `stars_synced` would make the stranger's
+        // history final. The rows were read after the syncs, so a repo whose
+        // sync has just failed is in backoff here. One the cycle skipped may no
+        // longer be, because its backoff can end in between; hence `skipped`.
+        if skipped.contains(&repo.id) || in_backoff(&repo) {
             continue;
         }
         let mut running = 0i64;
@@ -602,7 +635,14 @@ pub async fn backfill_stars_with_budget(state: &AppState, budget: u32) -> Result
                     mark_synced(state, &repo).await;
                     break;
                 }
-                Err(e) if cycle_abort(&e).is_some() => return Err(e),
+                Err(e) if cycle_abort(&e).is_some() => {
+                    // The syncs are all done, so the cycle has nothing to
+                    // report; the next one goes on with the new token.
+                    if token_replaced(state, &gh, &e) {
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
                 Err(e) => {
                     warn!(repo = %repo.name, error = %e, "star backfill failed; next repo");
                     break;
