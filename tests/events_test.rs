@@ -552,6 +552,37 @@ async fn create_bad_date_422() {
     }
 }
 
+/// chrono parses years outside four digits, and the date column is ordered as
+/// text, so such an event would sort before every real one. A two-digit year is
+/// what a date picker sends for a half-typed one.
+#[tokio::test]
+async fn a_year_outside_1970_to_9999_is_refused_on_create_and_edit() {
+    let h = harness();
+    h.seed_repo(ID_A, REPO_A).await;
+    let id = h.create(ID_A, &with("date", "2026-08-10")).await;
+    let edit = format!("/repos/1/events/{id}");
+
+    for bad in ["0026-08-01", "+20260-01-01", "-0001-01-01"] {
+        for (method, uri) in [("POST", "/repos/1/events"), ("PUT", edit.as_str())] {
+            let resp = h.send(method, uri, &with("date", bad)).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {bad:?}"
+            );
+            let body = body_string(resp).await;
+            assert!(
+                body.contains("Use a year from 1970 to 9999."),
+                "{method} {bad:?}: {body}"
+            );
+        }
+    }
+
+    let events = h.events(ID_A).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].date, "2026-08-10");
+}
+
 #[tokio::test]
 async fn create_empty_title_422() {
     let h = harness();
