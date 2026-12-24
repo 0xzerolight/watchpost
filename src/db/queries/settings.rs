@@ -10,7 +10,7 @@ use crate::errors::DbError;
 // reads a `WATCHPOST_*` variable needs a `Config` field, its `from_env` parse, a
 // `redacted_summary` line, a `resolve_*` precedence fn, an `.env.example` entry
 // and a doctor line. `Config` has no `Default`, so every test that writes a
-// `Config { … }` literal (tests/ and three unit-test modules) needs it too.
+// `Config { … }` literal (`tests/common/mod.rs`, three unit-test modules) needs it too.
 
 /// Settings key holding the GitHub PAT the setup page saved.
 pub const GITHUB_TOKEN_KEY: &str = "github_token";
