@@ -15,7 +15,7 @@ use crate::routes::html::index::{nothing_tracked, sync_failures_notice};
 use crate::routes::html::repo::kpi_caption;
 use crate::routes::html::{
     ALL_DAYS, PERIOD_COUNT, PERIODS, Placement, date_stamp, delta_badge, empty_state, error_glyph,
-    json_script, page_header, period_select, plural, signed, slash_breaks, table_wrap,
+    figure, json_script, page_header, period_select, plural, signed, slash_breaks, table_wrap,
 };
 use crate::types::{ChangeMetric, RepoChange, RepoOverview};
 
@@ -223,7 +223,7 @@ fn leaders_section(leaders: &[LeaderRow], days: i64) -> Html {
                                         " " (error_glyph(error, Placement::Right))
                                     }
                                 }
-                                td { (level(row.stars)) }
+                                td { (figure(row.stars)) }
                                 (period_cell(&row.star_growth, days, true))
                                 @if cols.views {
                                     td {
@@ -231,8 +231,8 @@ fn leaders_section(leaders: &[LeaderRow], days: i64) -> Html {
                                         (views_change_spans(&row.views_change, days))
                                     }
                                 }
-                                @if cols.downloads { td { (level(row.downloads)) } }
-                                @if cols.pulls { td { (level(row.pulls)) } }
+                                @if cols.downloads { td { (figure(row.downloads)) } }
+                                @if cols.pulls { td { (figure(row.pulls)) } }
                             }
                         }
                     }
@@ -290,8 +290,7 @@ fn period_spans(values: &[Option<i64>; PERIOD_COUNT], days: i64, with_sign: bool
                     // "+N", "−N" or "±0" (an observed "nothing moved"),
                     // the way `delta_badge` says it on the totals above.
                     Some(n) if with_sign => (signed(*n)),
-                    Some(n) => (n),
-                    None => "—",
+                    _ => (figure(*value)),
                 }
             }
         }
@@ -345,11 +344,6 @@ fn total_scope() -> Html {
     html! { span class="wp-th-scope wp-muted" { "total" } }
 }
 
-/// A level, or an em dash for one that was never observed.
-fn level(value: Option<i64>) -> Html {
-    html! { @match value { Some(n) => (n), None => "—" } }
-}
-
 /// What moved lately, newest day first, grouped by day.
 ///
 /// Last on the page by design: the sections above answer how the portfolio is
@@ -376,7 +370,7 @@ pub fn changes_section(changes: &[RepoChange], truncated: bool) -> Html {
             }
             @if changes.is_empty() {
                 (empty_state(
-                    "Nothing changed in the last 14 days.",
+                    &format!("Nothing changed in the last {CHANGES_DAYS} days."),
                     None,
                 ))
             } @else {
@@ -477,9 +471,7 @@ fn total(label: &str, value: Option<i64>, deltas: &[Option<i64>; PERIOD_COUNT], 
     html! {
         li {
             span class="wp-muted wp-small" { (label) }
-            strong class="wp-total-value" {
-                @match value { Some(n) => (n), None => "—" }
-            }
+            strong class="wp-total-value" { (figure(value)) }
             span class="wp-kpi-foot" {
                 (delta_badge(deltas, days))
                 (kpi_caption(deltas, None, days))
@@ -625,6 +617,25 @@ mod tests {
             !out.contains("<strong class=\"wp-total-value\">0</strong>"),
             "out was {out}"
         );
+    }
+
+    /// The thousands separator is for reading only: the island beside the
+    /// figure keeps the bare digits the client parses.
+    #[test]
+    fn a_total_groups_its_thousands_and_the_island_does_not() {
+        let payload = payload(vec![Some(12_345)]);
+        let rows = [leader("octo/a", Some(12_345))];
+        let totals = Totals {
+            stars: Some(12_345),
+            ..Totals::default()
+        };
+        let out = analytics_body(&view(&totals, &payload, &rows)).into_string();
+        assert!(
+            out.contains("<strong class=\"wp-total-value\">12,345</strong>"),
+            "out was {out}"
+        );
+        assert!(out.contains("<td>12,345</td>"), "out was {out}");
+        assert!(out.contains("\"stars\":[12345]"), "out was {out}");
     }
 
     /// Each total wears the same per-period delta badge the KPI tiles do:

@@ -12,7 +12,7 @@
  *
  * The page hands data over in JSON islands rather than in generated code:
  *   #chart-data   {days, labels:[YYYY-MM-DD…], series:{stars, views_count, …}}
- *   #events-data  [{id, date, kind, title, url}…]
+ *   #events-data  [{id, date, kind, title}…]
  *   .spark-data   [Option<i64>…]  (one per dashboard card, keyed by class)
  * Every series is dense — one slot per UTC day in the window — which is what
  * lets a category axis double as a date index. A `null` is a genuine "not
@@ -146,14 +146,27 @@
         })
       : null;
 
-  /* Y ticks: "12.3K" past five digits, the plain number below. */
-  function compactTick(value) {
-    if (typeof value !== "number") {
-      return value;
-    }
-    return COMPACT && Math.abs(value) >= 10000
-      ? COMPACT.format(value)
-      : String(value);
+  /*
+   * Y ticks: "12.3K" once the axis reaches five digits, "1,234" below.
+   *
+   * One format for the whole axis, and compact only when its one decimal can
+   * tell neighbouring ticks apart: every step a multiple of 100, or of 100,000
+   * past a million. The running totals' axes are not anchored at zero, so
+   * 52,376 to 52,382 steps by 2, and five gridlines all read "52.4K".
+   */
+  function compactTick(value, _index, ticks) {
+    var largest = Math.max.apply(
+      null,
+      ticks.map(function (tick) {
+        return tick.value;
+      }),
+    );
+    var step = ticks.length > 1 ? ticks[1].value - ticks[0].value : value;
+    var compact =
+      COMPACT &&
+      largest >= 10000 &&
+      step % (largest >= 1000000 ? 100000 : 100) === 0;
+    return compact ? COMPACT.format(value) : value.toLocaleString("en");
   }
 
   function chromeColors() {
@@ -201,9 +214,9 @@
   }
 
   /*
-   * Charts this file owns and has not destroyed. Needed because a theme change
-   * has to reach every live chart, and because a marker redraw must not walk
-   * canvases belonging to a page that has since been swapped away.
+   * Every chart this file has built, sparklines included, because a theme
+   * change and a marker redraw have to reach all of them. Nothing leaves the
+   * set: no swap carries a canvas, so a chart lives as long as its page.
    */
   var live = new Set();
 
@@ -905,8 +918,15 @@
         ? hits
         : eventsInBucket(chart, plotColumnAt(chart, e.x, e.y));
       if (e.type === "click") {
-        if (events.length) {
-          focusRow(events[0].id);
+        // A tap is touch's only way to open the tooltip, and the jump scrolls
+        // the chart away from under it, so there only the dot itself jumps.
+        // Asked at click time, as `focusRow` asks about motion.
+        var coarse =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(pointer: coarse)").matches;
+        var jumpTo = coarse ? hits : events;
+        if (jumpTo.length) {
+          focusRow(jumpTo[0].id);
         }
         return;
       }
@@ -1058,9 +1078,11 @@
       var rule = document.createElement("div");
       rule.className = "wp-tip-sep";
       tip.appendChild(rule);
-      var key = chart.data.labels[index];
+      // The bucket's width decides, not its key: a week's key is its Monday,
+      // so an event on that day matched it and lost its date.
+      var wide = chart.$wp.kind !== "day";
       events.forEach(function (ev) {
-        tip.appendChild(eventLine(ev, ev.date !== key));
+        tip.appendChild(eventLine(ev, wide));
       });
     }
 
@@ -1120,47 +1142,6 @@
     } catch (err) {
       return null;
     }
-  }
-
-  /*
-   * Tear down whatever chart already owns this canvas.
-   *
-   * Chart.js refuses to build on a canvas that is already in use, and a
-   * discarded instance keeps its resize observer attached; `Chart.getChart` is
-   * the supported way to find it. Sparklines rebuild on their own canvases
-   * after a swap, and `syncChart` comes through here when a canvas holds a
-   * chart it cannot update into the one the spec describes.
-   */
-  function destroyOn(canvas) {
-    var old = Chart.getChart(canvas);
-    if (old) {
-      live.delete(old);
-      old.destroy();
-    }
-  }
-
-  /*
-   * Destroy every chart whose canvas has left the document.
-   *
-   * `destroyOn` cannot catch these. An `outerHTML` swap brings *new* canvas
-   * elements — `Chart.getChart(newCanvas)` finds nothing, and the charts bound
-   * to the discarded ones stay registered with their resize observers attached,
-   * after which `applyTheme` spends its time updating charts drawing into
-   * detached canvases.
-   *
-   * Called only from `htmx:afterSwap`, and that timing is the whole trick:
-   * htmx inserts the new fragment (running any inline init it carries) *before*
-   * it removes the old one, so at the moment charts are rebuilt the outgoing
-   * canvases are still connected and nothing here would match. By `afterSwap`
-   * they are gone.
-   */
-  function pruneDetached() {
-    live.forEach(function (chart) {
-      if (!chart.canvas || !chart.canvas.isConnected) {
-        live.delete(chart);
-        chart.destroy();
-      }
-    });
   }
 
   /*
@@ -1369,6 +1350,11 @@
    * on any day it has. A bucket that observed nothing is left alone, because
    * its rows already read "not observed" and "0 of 7 days" would say it twice.
    * Day zoom has no spans, so nothing there changes.
+   *
+   * The first bucket can also be short because the period starts inside it.
+   * Its other days were observed and are simply not on screen, so its heading
+   * says "4 of 7 days in this period" and keeps "observed" for a real gap
+   * among those four. It fades all the same: its bar sums four days.
    */
   function bucketCoverage(spec, view) {
     var counted = null;
@@ -1385,11 +1371,66 @@
     return {
       partial: partial,
       titles: view.titles.map(function (title, i) {
-        return partial[i]
-          ? title + " · " + seen[i] + " of " + view.spans[i] + " days observed"
-          : title;
+        if (!partial[i]) {
+          return title;
+        }
+        var of = " of " + view.spans[i];
+        if (i > 0 || !view.cutTo) {
+          return title + " · " + seen[i] + of + " days observed";
+        }
+        return (
+          title + " · " + view.cutTo + of + " days in this period" +
+          (seen[i] < view.cutTo ? ", " + seen[i] + " observed" : "")
+        );
       }),
     };
+  }
+
+  /*
+   * Put the chart into words, as the canvas's `aria-label`.
+   *
+   * The server names the chart and nothing more, because only this file knows
+   * the period showing and how it was bucketed. Per series: the first and last
+   * observed value, the highest and when, and how many columns were not
+   * observed. No totals, because uniques must never be summed.
+   */
+  function describeChart(canvas, spec, view) {
+    var longDate = function (label) {
+      return shortTick(label) + ", " + label.slice(0, 4);
+    };
+    var columnName = function (key) {
+      return view.kind === "month"
+        ? "in " + shortTick(key)
+        : (view.kind === "week" ? "in the week of " : "on ") + longDate(key);
+    };
+    var series = spec.datasets.map(function (descriptor) {
+      var values = view.values[descriptor.source];
+      var seen = values.filter(function (v) {
+        return v !== null;
+      });
+      var label = datasetLabel(descriptor, view);
+      if (!seen.length) {
+        return label + ": not observed.";
+      }
+      var peak = Math.max.apply(null, seen);
+      var missing = values.length - seen.length;
+      return (
+        label + ": first " + seen[0].toLocaleString("en") +
+        ", last " + seen[seen.length - 1].toLocaleString("en") +
+        ", highest " + peak.toLocaleString("en") + " " +
+        columnName(view.keys[values.indexOf(peak)]) +
+        (missing
+          ? ". Not observed: " + missing + " of " + values.length + " " +
+            view.kind + "s."
+          : ".")
+      );
+    });
+    canvas.setAttribute(
+      "aria-label",
+      spec.datasets[0].label + " by " + view.kind + ", " +
+        longDate(view.from) + " to " + longDate(view.to) + ". " +
+        series.join(" "),
+    );
   }
 
   function buildDataset(descriptor, view) {
@@ -1466,8 +1507,6 @@
   }
 
   function createChart(canvas, spec, view, events) {
-    destroyOn(canvas);
-
     var chart = new Chart(canvas, {
       type: spec.type,
       data: {
@@ -1485,6 +1524,9 @@
         // positions, so a tweening axis would leave every dashed line standing
         // beside the column it belongs to until the animation settled.
         animation: false,
+        // The tooltip's figures group as the page's do (`grouped` in ui.rs),
+        // whatever language the browser is set to.
+        locale: "en",
         // Hovering anywhere in a column reports every series in it, which is
         // what a reader comparing count against uniques wants.
         interaction: { mode: "index", intersect: false },
@@ -1510,6 +1552,12 @@
           },
           y: {
             beginAtZero: spec.zeroBased,
+            // Chart.js widens a range of one value by one each way, which gave
+            // a repo with no stars an axis from -1 to 1. No series here can go
+            // below zero, so neither does its axis.
+            afterDataLimits: function (scale) {
+              scale.min = Math.max(0, scale.min);
+            },
             grid: { drawTicks: false },
             border: { display: false },
             ticks: {
@@ -1568,8 +1616,8 @@
 
     /*
      * What this file keeps on a chart beyond what Chart.js knows about: the
-     * events to mark, the date → column map that places them, the tooltip
-     * headings, and which buckets were only partly observed (`barFill`).
+     * events to mark, the date → column map that places them, how wide a
+     * column is, the tooltip headings, and which buckets were only partly observed (`barFill`).
      *
      * Attached after construction — the first render happens inside the
      * constructor, before this exists, which is why the plugin treats a missing
@@ -1584,6 +1632,7 @@
     chart.$wp = {
       events: events,
       bucketOf: view.bucketOf,
+      kind: view.kind,
       titles: coverage.titles,
       partial: coverage.partial,
     };
@@ -1594,7 +1643,7 @@
     // the CSS-derived greys onto ticks, grid and tooltip in one pass.
     applyChartChrome(chart);
     chart.update("none");
-    return chart;
+    describeChart(canvas, spec, view);
   }
 
   /*
@@ -1603,31 +1652,19 @@
    * The update path is the point of the whole arrangement: a period change
    * re-labels and re-fills the live charts instead of destroying them, which
    * is what it takes for the cards not to blank for a frame on every zoom.
-   * Building from scratch is left for the canvas that has no chart yet — a
-   * first render, or an htmx swap that brought new canvas elements with it.
+   * Building from scratch is left for the first render, when the canvas has no
+   * chart yet.
    */
   function syncChart(spec, view, events) {
     var canvas = document.getElementById(spec.canvasId);
     if (!canvas) {
-      return null;
+      return;
     }
 
     var chart = Chart.getChart(canvas);
-    // Anything that is not already this spec's chart cannot be updated into
-    // one: a different plot type, a different number of series, a series
-    // whose bar/line shape differs from its descriptor's, or a chart this
-    // file did not build and therefore holds no `$wp` on.
-    if (
-      !chart ||
-      !chart.$wp ||
-      chart.config.type !== spec.type ||
-      chart.data.datasets.length !== spec.datasets.length ||
-      spec.datasets.some(function (descriptor, i) {
-        var built = chart.data.datasets[i].type === "bar";
-        return built !== (descriptor.style === "bar");
-      })
-    ) {
-      return createChart(canvas, spec, view, events);
+    if (!chart) {
+      createChart(canvas, spec, view, events);
+      return;
     }
 
     chart.data.labels = view.keys;
@@ -1642,19 +1679,12 @@
     var coverage = bucketCoverage(spec, view);
     chart.$wp.events = events;
     chart.$wp.bucketOf = view.bucketOf;
+    chart.$wp.kind = view.kind;
     chart.$wp.titles = coverage.titles;
     chart.$wp.partial = coverage.partial;
     chart.update("none");
-    return chart;
+    describeChart(canvas, spec, view);
   }
-
-  /*
-   * The `#chart-data` island the current charts were built from. The
-   * `htmx:afterSwap` handler compares against it so that a swap which left the
-   * island alone — every event mutation does — does not destroy and rebuild
-   * charts that are already showing the right data.
-   */
-  var chartSource = null;
 
   /* The whole-history payload the charts zoom over, and the period showing. */
   var chartPayload = null;
@@ -1756,13 +1786,11 @@
     if (typeof Chart === "undefined") {
       return false;
     }
-    var el = document.getElementById("chart-data");
     var payload = readJson("chart-data");
     if (!payload || !Array.isArray(payload.labels) || !payload.labels.length) {
       return false;
     }
     chartPayload = payload;
-    chartSource = el;
     renderCharts(payload, normalisePeriod(payload.days));
     return true;
   }
@@ -1878,18 +1906,26 @@
    * Everything the charts plot at the trailing `days` of `payload`, and
    * nothing about the charts themselves.
    *
-   * Returns `{keys, titles, bucketOf, kind, spans, uniquesLabel, values,
-   * observed}` — axis labels, tooltip headings, the marker plugin's date →
-   * column map, the bucket width the window came out at, each bucket's
-   * calendar length (null at day zoom), the name the uniques series goes by
-   * at that width, one rolled-up array per series named in `CHART_SPECS`, and
-   * per series how many days of each bucket it observed.
+   * Returns `{from, to, keys, titles, bucketOf, kind, spans, cutTo,
+   * uniquesLabel, values, observed}` — the window's first and last day, axis
+   * labels, tooltip headings, the marker plugin's
+   * date → column map, the bucket width the window came out at, each bucket's
+   * calendar length (null at day zoom), how many days the first bucket keeps
+   * when the period starts inside it (0 when it does not), the name the
+   * uniques series goes by at that width, one rolled-up array per series named
+   * in `CHART_SPECS`, and per series how many days of each bucket it observed.
    */
   function computeView(payload, days) {
     var labels = tail(payload.labels, days);
     var source = payload.series || {};
     var kind = getBucketKind(labels);
     var buckets = bucketize(labels, kind);
+
+    // The payload's last day before the window: in the first bucket, it means
+    // the period cut that bucket short.
+    var before = payload.labels[payload.labels.length - labels.length - 1];
+    var isCut =
+      before !== undefined && bucketKeyFor(before, kind) === buckets[0].key;
 
     // date → column, for the marker plugin. Built from the same buckets the
     // values were aggregated over, so a marker cannot drift from its data.
@@ -1915,6 +1951,8 @@
     });
 
     return {
+      from: labels[0],
+      to: labels[labels.length - 1],
       keys: buckets.map(function (b) {
         return b.key;
       }),
@@ -1926,6 +1964,7 @@
       spans: buckets.map(function (b) {
         return calendarSpan(b.key, kind);
       }),
+      cutTo: isCut ? buckets[0].dayIdxs.length : 0,
       // At day zoom the uniques point is that day's unique count; wider
       // buckets cannot sum it (see `agg`), so the label says what the number
       // really is.
@@ -2052,27 +2091,16 @@
     }
   }
 
-  function initSparklines(root) {
+  function initSparklines() {
     if (typeof Chart === "undefined") {
       return;
     }
-    var scope = root && root.querySelectorAll ? root : document;
-    var canvases = Array.prototype.slice.call(
-      scope.querySelectorAll("canvas.spark"),
-    );
-    // An htmx swap can deliver the canvas as the swapped element itself, which
-    // `querySelectorAll` on that element would not find.
-    if (scope.matches && scope.matches("canvas.spark")) {
-      canvases.push(scope);
-    }
-
     var colour = css("--wp-marker-0", "#1f5bb5");
-    canvases.forEach(function (canvas) {
+    document.querySelectorAll("canvas.spark").forEach(function (canvas) {
       var values = sparkData(canvas);
       if (!values) {
         return;
       }
-      destroyOn(canvas);
       var chart = new Chart(canvas, {
         type: "line",
         data: {
@@ -2115,6 +2143,9 @@
           responsive: true,
           maintainAspectRatio: false,
           animation: false,
+          // The extremes sit on the canvas edge, which would cut half the
+          // stroke off a flat run there.
+          layout: { padding: { top: 1, bottom: 1 } },
           // A sparkline is a shape, not a readout — no axes, no legend, and no
           // tooltip to chase with a pointer.
           scales: { x: { display: false }, y: { display: false } },
@@ -2910,7 +2941,7 @@
   function boot() {
     lastAnnounced = announcement(document);
     applyTheme();
-    initSparklines(document);
+    initSparklines();
     // Charts filter the page themselves as the last step of rendering, so the
     // fallback only runs for a page that has none (or has no Chart.js).
     if (!initRepoCharts()) {
@@ -2920,9 +2951,7 @@
 
   /*
    * The chart period selector. Delegated on `document` rather than bound to the
-   * element, because the charts section is rendered by the server (and can
-   * arrive in a swap): a listener bound at boot would either miss it or hold on
-   * to a select that has since been replaced.
+   * element, like every other listener here.
    *
    * The raw value goes to `setPeriod`, which allowlists it — the same thing the
    * inline `onchange` this replaced used to do.
@@ -2955,37 +2984,16 @@
 
   document.addEventListener("htmx:afterSwap", function (evt) {
     var target = evt.target;
-    if (!target || !target.querySelectorAll) {
-      return;
-    }
-    pruneDetached();
-    if (
-      target.querySelector("canvas.spark") ||
-      (target.matches && target.matches("canvas.spark"))
-    ) {
-      initSparklines(target);
-    }
     // A sorted table arrives as fresh server markup, so its links carry the
     // period the page was requested at all over again — reapply the zoom to
     // them or the next sort undoes it.
     if (target.id === "refs-table" || target.id === "paths-table") {
       updateSortLinks(currentDays);
     }
-    // The swapped markup carries data islands, not scripts, so this is what
-    // picks them up. A swap that replaced `#chart-data` needs the charts
-    // rebuilt; every other one — an event mutation is the usual case — only
-    // needs the markers re-read and the filter pushed back onto the fresh
-    // chips, which is a redraw rather than a rebuild.
-    var chartEl = document.getElementById("chart-data");
-    if (chartEl && chartEl !== chartSource) {
-      // Same contract `boot` reads: a false answer means nothing rendered and
-      // therefore nothing filtered the page, so the fallback still owes it a
-      // pass — an island that arrived unparseable or with no labels would
-      // otherwise leave the fresh chips showing every kind.
-      if (!initRepoCharts()) {
-        applyFilter();
-      }
-    } else if (document.getElementById("events-data")) {
+    // No fragment carries a canvas or `#chart-data`, so a swap never rebuilds
+    // a chart. An event mutation does replace `#events-data` and the chips:
+    // re-read the markers and push the filter back onto the fresh chips.
+    if (document.getElementById("events-data")) {
       refreshMarkers();
     }
   });
