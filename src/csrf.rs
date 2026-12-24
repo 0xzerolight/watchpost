@@ -31,6 +31,10 @@
 //! in the request extensions, so the first page render already embeds a token
 //! that matches the cookie set on that same response. Without that, the first
 //! POST of a session would always 403.
+//!
+//! The cookie rides on HTML responses only. Nothing else embeds the token, and
+//! an asset is `public, immutable` for a year: a shared cache that stored one
+//! together with its `Set-Cookie` would hand the same token to every visitor.
 
 use std::fmt::Write as _;
 
@@ -42,6 +46,7 @@ use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
 
 use crate::errors::AppError;
+use crate::routes::security::is_html;
 
 /// Name of the double-submit cookie.
 pub const CSRF_COOKIE: &str = "wp_csrf";
@@ -163,6 +168,9 @@ pub async fn csrf_middleware(mut req: Request, next: Next) -> Response {
     let token = generate_token();
     req.extensions_mut().insert(CsrfToken(token.clone()));
     let mut resp = next.run(req).await;
+    if !is_html(&resp) {
+        return resp;
+    }
     let mut cookie =
         format!("{CSRF_COOKIE}={token}; Path=/; SameSite=Lax; Max-Age={COOKIE_MAX_AGE}");
     if secure {

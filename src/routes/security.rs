@@ -34,6 +34,19 @@ style-src 'self'; script-src 'self'; connect-src 'self'";
 
 const COOP: HeaderName = HeaderName::from_static("cross-origin-opener-policy");
 
+/// Is this response a page or a page fragment, rather than an asset, a download
+/// or the healthcheck's plain text?
+///
+/// Shared with [`crate::csrf::csrf_middleware`], so "HTML" means one thing to
+/// the cookie and to the cache policy: a response that may be stored for a year
+/// is never one that carries a token.
+pub(crate) fn is_html(resp: &Response) -> bool {
+    resp.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"))
+}
+
 /// Set the security headers on the response.
 ///
 /// `Cache-Control` is the one header that is not unconditional: assets serve
@@ -45,12 +58,7 @@ const COOP: HeaderName = HeaderName::from_static("cross-origin-opener-policy");
 pub async fn security_headers(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
 
-    let is_html = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/html"));
-
+    let is_html = is_html(&resp);
     let headers = resp.headers_mut();
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

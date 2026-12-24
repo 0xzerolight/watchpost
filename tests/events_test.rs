@@ -83,13 +83,13 @@ impl Harness {
             .unwrap()
     }
 
-    /// A fresh CSRF token, taken the way a browser gets its first one: any GET
-    /// without the cookie is answered with a `Set-Cookie` carrying it.
+    /// A fresh CSRF token, taken the way a browser gets its first one: any page
+    /// asked for without the cookie answers with a `Set-Cookie` carrying it.
     async fn csrf(&self) -> String {
-        let resp = self.get("/health").await;
+        let resp = self.get("/repos").await;
         resp.headers()
             .get("set-cookie")
-            .expect("a cookie-less GET must mint a token")
+            .expect("a cookie-less page load must mint a token")
             .to_str()
             .unwrap()
             .split(';')

@@ -9,6 +9,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::Html;
 use axum::routing::{get, post};
 use tower::ServiceExt;
 
@@ -21,7 +22,8 @@ const OTHER_TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcb
 
 fn app() -> Router {
     Router::new()
-        .route("/", get(async |CsrfToken(token): CsrfToken| token))
+        .route("/", get(async |CsrfToken(token): CsrfToken| Html(token)))
+        .route("/plain", get(async || "ok"))
         .route("/act", post(async || "ok"))
         .layer(axum::middleware::from_fn(csrf_middleware))
 }
@@ -68,6 +70,20 @@ async fn get_sets_cookie() {
     assert!(!cookie.contains("HttpOnly"), "cookie was {cookie}");
     // 32 random bytes rendered as hex.
     assert_eq!(token_from_set_cookie(&cookie).len(), 64);
+}
+
+/// Only a page embeds the token, so only a page sets the cookie. An asset or
+/// the healthcheck that carried one could be stored by a shared cache and hand
+/// one token to every visitor.
+#[tokio::test]
+async fn a_response_that_is_not_html_sets_no_cookie() {
+    let resp = app()
+        .oneshot(Request::get("/plain").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().get("set-cookie").is_none());
 }
 
 /// GET `/` with the given `x-forwarded-proto`, returning the `set-cookie`.
