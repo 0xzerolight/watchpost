@@ -252,9 +252,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // button.
         "htmx:responseError",
         "htmx:sendError",
-        // The settings sync poller succeeds every 2s; without the guard that
-        // reads this attribute it would wipe a sticky toast unread.
-        "[hx-trigger]",
+        // The settings sync poller succeeds every 2s; without this guard it
+        // would wipe a sticky toast unread.
+        "!readerStarted(evt.detail) && !toastFromBackground",
         // The delete button's `hx-confirm` is answered by this listener and by
         // the shell's dialog. Lose either half and the prompt silently reverts
         // to `window.confirm`.

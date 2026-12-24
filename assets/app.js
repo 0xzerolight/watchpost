@@ -2127,6 +2127,13 @@
    */
   var toastAction = null;
 
+  /*
+   * Whether the message on screen came from a request the reader did not
+   * start: a sync poll, or the refresh that follows one. Only such a message
+   * may be cleared by the next background request that works.
+   */
+  var toastFromBackground = false;
+
   var RELOAD = {
     label: "Reload",
     fn: function () {
@@ -2146,6 +2153,7 @@
       textEl.textContent = text;
     }
     toastAction = options.action ? options.action.fn : null;
+    toastFromBackground = !!options.background;
     if (actionEl) {
       actionEl.textContent = options.action ? options.action.label : "";
       actionEl.hidden = !options.action;
@@ -2179,9 +2187,10 @@
    * means to HTTP. A 403 is the CSRF cookie having expired: no retry fixes it
    * and a reload does, so that message sticks and carries the reload. A 404 is
    * a row that is gone from the database but still on screen, which is the same
-   * cure without the urgency.
+   * cure without the urgency. A failed GET (a sort link, a sync poll) had no
+   * change to lose, so it does not claim one was.
    */
-  function messageForStatus(status) {
+  function messageForStatus(status, verb) {
     if (status === 403) {
       return {
         text: "Your session expired. Reload the page and try again.",
@@ -2193,7 +2202,12 @@
       return { text: "That item no longer exists.", action: RELOAD };
     }
     if (status >= 500) {
-      return { text: "Server error — your change was not saved." };
+      return {
+        text:
+          verb === "get"
+            ? "Server error — the page could not be updated."
+            : "Server error — your change was not saved.",
+      };
     }
     return { text: "Request failed (" + status + ")." };
   }
@@ -2206,39 +2220,27 @@
     if (status === 422) {
       return;
     }
-    var message = messageForStatus(status);
+    var config = evt.detail ? evt.detail.requestConfig : null;
+    var message = messageForStatus(status, config ? config.verb : null);
+    message.background = !readerStarted(evt.detail);
     showToast(message.text, message);
   });
 
   // No response at all — offline, DNS, a server that is not up yet. Sticky
   // because there is no follow-up event to correct it once connectivity is
   // back; the next request that succeeds clears it.
-  document.addEventListener("htmx:sendError", function () {
+  document.addEventListener("htmx:sendError", function (evt) {
     showToast("Network error — the server could not be reached.", {
       sticky: true,
+      background: !readerStarted(evt.detail),
     });
   });
 
-  document.addEventListener("htmx:timeout", function () {
-    showToast("The request timed out. Try again.");
+  document.addEventListener("htmx:timeout", function (evt) {
+    showToast("The request timed out. Try again.", {
+      background: !readerStarted(evt.detail),
+    });
   });
-
-  /*
-   * A polling element requests on a timer, so its success reports nothing about
-   * the failure on screen and nobody is waiting on it.
-   */
-  function isPolling(elt) {
-    if (!elt || !elt.closest) {
-      return false;
-    }
-    // `closest` starts at the element itself, which is where the attribute sits
-    // on the settings poller.
-    var source = elt.closest("[hx-trigger]");
-    if (!source) {
-      return false;
-    }
-    return (source.getAttribute("hx-trigger") || "").indexOf("every") !== -1;
-  }
 
   /*
    * A request that worked answers whatever the last one failed at, and a stale
@@ -2251,8 +2253,11 @@
       return;
     }
     // Settings polls `#sync-status` every 2s while a sync runs; left alone those
-    // successes would wipe a sticky 403 two seconds after it appeared.
-    if (isPolling(evt.detail.elt)) {
+    // successes would wipe a sticky 403 two seconds after it appeared. The
+    // request is asked, not the element: a poll swaps its own element away, so
+    // by now htmx reports the parent, which carries no `hx-trigger`. A message
+    // a poll raised itself is still cleared once polling recovers.
+    if (!readerStarted(evt.detail) && !toastFromBackground) {
       return;
     }
     hideToast();
