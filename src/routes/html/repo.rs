@@ -1487,12 +1487,14 @@ fn events_table(repo_id: i64, events: &[Event], impact: Option<ImpactSeries>) ->
                         impact.and_then(|series| event_impact(series, event, events)).as_ref(),
                     ))
                 }
-                // Shown by `applyFilter` when the kind filter leaves no row.
+                // Shown by `syncFilterEmpty` when the kind filter leaves no
+                // row to draw: every kind muted, or every one of the newest
+                // ten with the older rows closed. The sentence holds for both.
                 // Without it the table was a bare header, which reads as a
                 // repo with no events.
                 tr class="wp-filter-empty" data-filter-empty hidden {
                     td colspan="4" class="wp-muted" {
-                        "All kinds are hidden. Press All to show them."
+                        "The kind filter hides every event here. Press All to show them."
                     }
                 }
             }
@@ -2828,7 +2830,7 @@ mod tests {
             events_section(&events_view(&numbered_events(1), &["hn".to_owned()])).into_string();
         assert!(
             out.contains(
-                r#"<tr class="wp-filter-empty" data-filter-empty hidden><td colspan="4" class="wp-muted">All kinds are hidden. Press All to show them.</td></tr></tbody>"#
+                r#"<tr class="wp-filter-empty" data-filter-empty hidden><td colspan="4" class="wp-muted">The kind filter hides every event here. Press All to show them.</td></tr></tbody>"#
             ),
             "out was {out}"
         );

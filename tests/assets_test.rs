@@ -282,6 +282,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // The row that says a kind filter hid everything. It ships `hidden`,
         // so without the client half the table is a bare header.
         "[data-filter-empty]",
+        // Closing the older rows can empty the table as well as a chip can, so
+        // the disclosure has to ask too.
+        "syncFilterEmpty();\n  }",
         // An event added under a muted kind lifts the filter; without this the
         // list closes again over a backdated one.
         "unmutedBySave",

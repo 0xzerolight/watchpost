@@ -573,12 +573,7 @@
         row.hidden = isHidden(row.dataset.kind);
       });
 
-    var empty = document.querySelector("#events-section [data-filter-empty]");
-    if (empty) {
-      empty.hidden = !!empty.parentElement.querySelector(
-        "tr:not([hidden]):not([data-filter-empty])",
-      );
-    }
+    syncFilterEmpty();
 
     // Each chip names its own kind in an attribute, so nothing here depends on
     // the chips' order or on their labels — a kind literally called "All" is
@@ -590,6 +585,24 @@
     });
 
     redrawMarkers();
+  }
+
+  /*
+   * Show the row that says the kind filter left nothing to see, whenever the
+   * table draws no event. Two things hide a row, the filter and the closed
+   * list (`setMore`), so both call this: with the newest ten all muted,
+   * closing the list used to leave a bare header.
+   */
+  function syncFilterEmpty() {
+    var empty = document.querySelector("#events-section [data-filter-empty]");
+    if (!empty) {
+      return;
+    }
+    var closed = empty.closest("table").classList.contains("wp-collapsed");
+    empty.hidden = !!empty.parentElement.querySelector(
+      "tr:not([hidden]):not([data-filter-empty])" +
+        (closed ? ":not(.wp-more-row)" : ""),
+    );
   }
 
   /*
@@ -2646,6 +2659,7 @@
         open ? "data-more-hide" : "data-more-show",
       );
     }
+    syncFilterEmpty();
   }
 
   /* Collapse every disclosure table in `root`, or `root` itself, unless the reader opened it. */
