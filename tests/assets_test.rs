@@ -294,6 +294,9 @@ async fn app_js_defines_the_watchpost_namespace() {
         // top of the document on every save.
         "htmx:beforeRequest",
         "htmx:afterSettle",
+        // Two requests can be in flight; the older one settling must leave the
+        // newer one's focus alone.
+        "pendingRequest !== evt.detail.xhr",
         // Where focus goes when the control that started the swap left with it.
         // Spelled as the lookup, not the bare id: the id also appears in a
         // comment and in `applyFilter`'s selector, so a plain needle would go

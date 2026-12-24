@@ -2784,7 +2784,7 @@
   // -------------------------------------------------------------------------
 
   /*
-   * Which element started the request in flight, as an id.
+   * Which element started the newest request, as an id, and the request itself.
    *
    * htmx already restores focus across a swap, but only for an element that
    * still held it when the response arrived — it reads `document.activeElement`
@@ -2797,8 +2797,14 @@
    * Recording the id at request start is what survives that blur. Elements
    * htmx never disables — sort links, the fields of an edit row and their caret
    * position — are still htmx's to restore, and this leaves them alone.
+   *
+   * The request is kept with the id because two can be in flight: Edit pressed
+   * while a slow table sort is still out. The sort's settle used to take
+   * Edit's id and, finding that button disabled, park focus on the events
+   * section, so the edit row then arrived to find focus already somewhere.
    */
   var pendingFocusId = null;
+  var pendingRequest = null;
 
   /*
    * The id of the control the reader actually pressed.
@@ -2846,6 +2852,7 @@
       return;
     }
     pendingFocusId = pressedId(evt.detail.elt);
+    pendingRequest = evt.detail.xhr;
   });
 
   /* The first thing a reader would type into in a freshly swapped edit row. */
@@ -2883,10 +2890,16 @@
     if (!readerStarted(evt.detail)) {
       return;
     }
+    // An older request settling while a newer one is out: focus belongs to
+    // what the reader pressed last, and that swap has yet to arrive.
+    if (pendingRequest && pendingRequest !== evt.detail.xhr) {
+      return;
+    }
     var id = pendingFocusId;
     // Consumed either way: the request that recorded it is the one settling
     // here, so a later reader-started swap must not inherit a stale id.
     pendingFocusId = null;
+    pendingRequest = null;
     var active = document.activeElement;
     var lost = !active || active === document.body;
 
