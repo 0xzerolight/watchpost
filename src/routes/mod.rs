@@ -51,8 +51,8 @@ pub mod setup;
 /// Compression sits outside the headers, so it compresses a response that is
 /// already fully decorated and the `Vary` it depends on is in place before it
 /// looks: tower-http only appends its own `Vary: accept-encoding` when the
-/// response does not already carry one, so `security_headers` stays the single
-/// owner of that header and no response grows a duplicate.
+/// response's own `Vary` does not name it yet, so `security_headers` stays the
+/// single owner of that header and no response grows a duplicate.
 ///
 /// Panic containment is outermost, so a panic in a handler or in either
 /// middleware becomes a 500 rather than a dropped connection.

@@ -139,7 +139,7 @@ fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
 /// round trip and no compression at all.
 ///
 /// The tag is strong even though one URL can answer gzip, brotli or identity.
-/// `Vary: accept-encoding` — set on every response by
+/// The `accept-encoding` in `Vary` — set on every response by
 /// [`crate::routes::security::security_headers`] — is what keeps a shared cache
 /// from handing a gzip body to a client that cannot read it; weakening the tag
 /// would buy nothing on top of that and cost byte-range requests, which are the
