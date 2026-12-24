@@ -25,14 +25,18 @@ make test    # cargo test --locked
 make ci      # both
 ```
 
-CI runs four jobs and all of them must be green: `make ci` on stable, a
-`cargo check --locked --all-targets` on 1.89 to hold the MSRV, a Docker build, and
-`cargo audit`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+CI runs five jobs and all of them must be green: `make ci` on stable, a
+`cargo check --locked --all-targets` on 1.89 to hold the MSRV, a Docker build, `cargo audit`, and
+`lint` (shellcheck, `node --check` and the JavaScript tests). See
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Tests
 
 Integration tests live in `tests/`. HTTP is faked with `wiremock` and storage with in-memory
 SQLite, so no test touches the live GitHub API — and none should start to.
+
+`tests/js/` tests the pure functions of `assets/app.js`. CI runs them; to run them yourself, with
+Node 22 or newer and nothing to install: `node --test tests/js/*.test.js`.
 
 ## Vendored assets
 

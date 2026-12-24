@@ -100,6 +100,24 @@ jobs:
         if: failure()
         run: docker logs watchpost
 
+  # The runner image ships shellcheck and Node; `make ci` needs neither.
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh docker-entrypoint.sh
+
+      # One file per call: node checks only the first it is given.
+      - name: node --check
+        run: for f in assets/*.js; do node --check "$f"; done
+
+      - name: node --test
+        run: node --test tests/js/*.test.js
+
   audit:
     # security-relock.yml already audits daily.
     if: github.event_name != 'schedule'
