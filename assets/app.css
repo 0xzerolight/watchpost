@@ -26,7 +26,6 @@
   --wp-space-5: 1.5rem;
   --wp-space-6: 2rem;
   --wp-text-sm: 0.8125rem;
-  --wp-text-xs: 0.75rem;
   /*
    * Section labels. Pico sets h2 at 1.75rem/700, 4px under the 2rem/700 h1,
    * so a page title and its first section read as two titles. One step down
@@ -673,8 +672,8 @@
 
 /*
  * A failed sync's category on the leaderboard glyph. The glyph opens to the
- * right, over the figures (`leader_error_glyph`), but Pico draws a tooltip as
- * one unbroken line, and a stored category runs to a hundred characters,
+ * right, over the figures (`Placement::Right` in ui.rs), but Pico draws a
+ * tooltip as one unbroken line, and a stored category runs to a hundred characters,
  * wider than a phone's table. `max-content` keeps a short one on one line;
  * past the cap it wraps instead of being cut at the scrolling wrapper's edge.
  */
@@ -759,8 +758,8 @@
   border-radius: var(--wp-radius-pill);
   color: inherit;
   /*
-   * A chip is the smallest type on the page; one step up from `--wp-text-xs`
-   * is what makes a pill readable rather than merely compliant.
+   * The page's smallest type size, and no smaller: 0.75rem was compliant but
+   * hard to read in a pill.
    */
   font-size: var(--wp-text-sm);
   line-height: 1.6;
@@ -833,8 +832,8 @@
 }
 
 /*
- * Marks the row htmx just swapped in, so an out-of-band update is visible
- * without a layout shift.
+ * Marks the event row a click on a chart jumped to (`focusRow` in app.js), so
+ * the reader can pick it out of the table.
  */
 .wp-flash {
   animation: wp-flash 1.5s ease-out 1;
@@ -1886,15 +1885,6 @@ main h2 {
   animation: wp-toast-in 0.15s ease-out 1;
 }
 
-/*
- * The element ships `hidden` and the client unhides it. `display: flex` above
- * beats the UA's `[hidden] { display: none }`, so the toast would render empty
- * on every page without this.
- */
-.wp-toast[hidden] {
-  display: none;
-}
-
 .wp-toast-text {
   flex: 1 1 auto;
 }
@@ -2062,7 +2052,6 @@ main h2 {
 }
 
 .wp-gap-1 { gap: var(--wp-space-1); }
-.wp-grow { flex: 1 1 auto; }
 .wp-muted { color: var(--pico-muted-color, #6b7280); }
 .wp-danger { color: var(--pico-del-color, #b3261e); }
 .wp-small { font-size: var(--wp-text-sm); }
@@ -2111,8 +2100,8 @@ main h2 {
 /*
  * htmx request indicators. These are htmx's own injected rules, moved here
  * because the CSP's `style-src 'self'` blocks the inline <style> it would add;
- * app.js switches that injection off. Both selectors are needed: the indicator
- * can be inside the element that made the request, or be it.
+ * htmx-config.js switches that injection off. Both selectors are needed: the
+ * indicator can be inside the element that made the request, or be it.
  */
 .htmx-indicator { opacity: 0; }
 .htmx-request .htmx-indicator { opacity: 1; transition: opacity 200ms ease-in; }
